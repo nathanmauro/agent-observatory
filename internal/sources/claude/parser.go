@@ -14,20 +14,20 @@ import (
 	"github.com/nathanmauro/agent-observatory/internal/sources"
 )
 
-const ParserVersion = "claude-v1"
+const ParserVersion = "claude-v3"
 
 type rawRecord struct {
-	Type      string          `json:"type"`
-	SessionID string          `json:"sessionId"`
-	UUID      string          `json:"uuid"`
-	ParentUUID json.RawMessage `json:"parentUuid"`
-	Timestamp string          `json:"timestamp"`
-	Message   json.RawMessage `json:"message"`
-	AITitle   string          `json:"aiTitle"`
-	IsSidechain bool          `json:"isSidechain"`
-	Cwd       string          `json:"cwd"`
-	Version   string          `json:"version"`
-	GitBranch string          `json:"gitBranch"`
+	Type        string          `json:"type"`
+	SessionID   string          `json:"sessionId"`
+	UUID        string          `json:"uuid"`
+	ParentUUID  json.RawMessage `json:"parentUuid"`
+	Timestamp   string          `json:"timestamp"`
+	Message     json.RawMessage `json:"message"`
+	AITitle     string          `json:"aiTitle"`
+	IsSidechain bool            `json:"isSidechain"`
+	Cwd         string          `json:"cwd"`
+	Version     string          `json:"version"`
+	GitBranch   string          `json:"gitBranch"`
 }
 
 type messageEnvelope struct {
@@ -73,6 +73,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 	if startOffset > 0 {
 		seq = -1 // will be set properly; events from incremental parse get higher sequences
 	}
+	var firstUserMsg string
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -107,7 +108,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 		switch rec.Type {
 		case "ai-title":
 			if rec.AITitle != "" {
-				result.Title = rec.AITitle
+				result.Title = sources.ProviderTitle(rec.AITitle)
 			}
 
 		case "user", "assistant":
@@ -128,6 +129,14 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 			}
 
 			events := extractEvents(msg, role, rec, agentID, lineHash, ts, sourcePath)
+			if role == "user" && firstUserMsg == "" {
+				for _, ev := range events {
+					if ev.Kind == models.EventMessage && strings.TrimSpace(ev.Content) != "" {
+						firstUserMsg = ev.Content
+						break
+					}
+				}
+			}
 			for i := range events {
 				seq++
 				events[i].Sequence = seq
@@ -151,6 +160,9 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 
 	if err := scanner.Err(); err != nil {
 		return result, fmt.Errorf("scanner: %w", err)
+	}
+	if result.Title == "" && firstUserMsg != "" {
+		result.Title = sources.PromptTitle(firstUserMsg)
 	}
 
 	return result, nil

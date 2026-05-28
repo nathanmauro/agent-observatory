@@ -16,10 +16,10 @@ import (
 )
 
 type Indexer struct {
-	db      *db.DB
-	bus     *events.Bus
-	srcs    []sources.Source
-	srcMap  map[string]sources.Source
+	db     *db.DB
+	bus    *events.Bus
+	srcs   []sources.Source
+	srcMap map[string]sources.Source
 }
 
 func New(database *db.DB, bus *events.Bus, srcs []sources.Source) *Indexer {
@@ -148,6 +148,11 @@ func (ix *Indexer) indexFile(ctx context.Context, path string, src sources.Sourc
 	}
 
 	sessionID := deterministicID(path)
+	existingSession, err := ix.db.GetSession(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("get session: %w", err)
+	}
+
 	status := "unknown"
 	if result.UserMsgCount > 0 {
 		status = "active"
@@ -158,21 +163,50 @@ func (ix *Indexer) indexFile(ctx context.Context, path string, src sources.Sourc
 	}
 
 	title := result.Title
-	if title == "" && result.SessionID != "" {
-		title = result.SessionID
+	if sources.LooksLikeOpaqueID(title) {
+		title = ""
+	}
+	if title == "" && startOffset > 0 && existingSession != nil {
+		title = existingSession.Title
+	}
+	if title == "" {
+		title = sources.FallbackTitle(agent.Name, projectPath, path)
+	}
+
+	externalID := result.SessionID
+	startedAt := result.StartedAt
+	updatedAt := result.UpdatedAt
+	messageCount := result.UserMsgCount
+	if startOffset > 0 && existingSession != nil {
+		if externalID == "" {
+			externalID = existingSession.ExternalID
+		}
+		if projectPath == "" {
+			projectPath = existingSession.ProjectPath
+		}
+		if status == "unknown" && existingSession.Status != "" {
+			status = existingSession.Status
+		}
+		if startedAt.IsZero() || (!existingSession.StartedAt.IsZero() && existingSession.StartedAt.Before(startedAt)) {
+			startedAt = existingSession.StartedAt
+		}
+		if updatedAt.IsZero() || updatedAt.Before(existingSession.UpdatedAt) {
+			updatedAt = existingSession.UpdatedAt
+		}
+		messageCount += existingSession.MessageCount
 	}
 
 	sess := models.Session{
 		ID:           sessionID,
 		AgentID:      agent.ID,
-		ExternalID:   result.SessionID,
+		ExternalID:   externalID,
 		SourcePath:   path,
 		ProjectPath:  projectPath,
 		Title:        title,
 		Status:       status,
-		StartedAt:    result.StartedAt,
-		UpdatedAt:    result.UpdatedAt,
-		MessageCount: result.UserMsgCount,
+		StartedAt:    startedAt,
+		UpdatedAt:    updatedAt,
+		MessageCount: messageCount,
 		MetadataJSON: "{}",
 	}
 	isNewSession := existing == nil || existing.ParserVersion != pv

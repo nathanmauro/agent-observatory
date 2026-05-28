@@ -48,6 +48,8 @@ const (
 	EventMeta       EventKind = "meta"
 )
 
+const EncryptedReasoningContent = "[encrypted reasoning]"
+
 type SessionEvent struct {
 	ID            string    `json:"id"`
 	SessionID     string    `json:"session_id"`
@@ -78,15 +80,47 @@ type IngestionState struct {
 }
 
 type SearchResult struct {
-	Type      string `json:"type"`
-	ID        string `json:"id"`
-	AgentType string `json:"agent_type,omitempty"`
-	Title     string `json:"title"`
-	Path      string `json:"path,omitempty"`
-	Project   string `json:"project,omitempty"`
-	Snippet   string `json:"snippet,omitempty"`
+	Type      string  `json:"type"`
+	ID        string  `json:"id"`
+	AgentType string  `json:"agent_type,omitempty"`
+	Title     string  `json:"title"`
+	Path      string  `json:"path,omitempty"`
+	Project   string  `json:"project,omitempty"`
+	Snippet   string  `json:"snippet,omitempty"`
 	Rank      float64 `json:"rank,omitempty"`
-	Timestamp string `json:"timestamp,omitempty"`
+	Timestamp string  `json:"timestamp,omitempty"`
+}
+
+type GraphNode struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	Subtitle    string `json:"subtitle,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	AgentID     string `json:"agent_id,omitempty"`
+	AgentType   string `json:"agent_type,omitempty"`
+	SourcePath  string `json:"source_path,omitempty"`
+	TargetID    string `json:"target_id,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+	HasChildren bool   `json:"has_children"`
+}
+
+type GraphEdge struct {
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+	Relation string  `json:"relation"`
+	Weight   float64 `json:"weight,omitempty"`
+}
+
+type GraphChild struct {
+	Node GraphNode `json:"node"`
+	Edge GraphEdge `json:"edge"`
+}
+
+type GraphExpansion struct {
+	Root       GraphNode    `json:"root"`
+	Children   []GraphChild `json:"children"`
+	NextCursor string       `json:"next_cursor,omitempty"`
 }
 
 type Process struct {

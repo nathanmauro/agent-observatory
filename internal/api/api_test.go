@@ -60,7 +60,10 @@ func seedData(t *testing.T, database *db.DB) {
 	})
 	database.UpsertMemoryDoc(ctx, models.MemoryDoc{
 		ID: "mem-1", AgentID: "a1", SourcePath: "/claude.md",
-		Title: "CLAUDE.md", Content: "project instructions", SizeBytes: 20, Mtime: now, Checksum: "abc",
+		ProjectPath: "/home/user/project",
+		Title:       "CLAUDE.md",
+		Content:     "# Project instructions\nMention sess-1 while thinking up the tree.\n## Thinking Up\nExpand memory into connected branches.",
+		SizeBytes:   110, Mtime: now, Checksum: "abc",
 	})
 	database.InsertTimelineItem(ctx, models.TimelineItem{
 		ID: "tl-1", Timestamp: now, AgentID: "a1", Kind: "session.created", Title: "New session",
@@ -143,7 +146,7 @@ func TestGetSession(t *testing.T) {
 	}
 
 	var result struct {
-		Session models.Session       `json:"session"`
+		Session models.Session        `json:"session"`
 		Events  []models.SessionEvent `json:"events"`
 	}
 	json.NewDecoder(resp.Body).Decode(&result)
@@ -249,6 +252,119 @@ func TestGetMemoryNotFound(t *testing.T) {
 
 	if resp.StatusCode != 404 {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestGraphRoot(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	resp, err := http.Get(srv.URL + "/api/v1/graph/root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Errorf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var result models.GraphExpansion
+	json.NewDecoder(resp.Body).Decode(&result)
+	if result.Root.ID != "root" {
+		t.Errorf("root id = %q, want root", result.Root.ID)
+	}
+	if len(result.Children) != 1 {
+		t.Fatalf("got %d children, want 1", len(result.Children))
+	}
+	if result.Children[0].Node.ID != "agent:a1" {
+		t.Errorf("child id = %q, want agent:a1", result.Children[0].Node.ID)
+	}
+}
+
+func TestGraphAgentChildren(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	resp, err := http.Get(srv.URL + "/api/v1/graph/nodes/agent:a1/children")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var result models.GraphExpansion
+	json.NewDecoder(resp.Body).Decode(&result)
+	if len(result.Children) != 2 {
+		t.Fatalf("got %d children, want 2", len(result.Children))
+	}
+	if result.Children[0].Node.Kind != "group" {
+		t.Errorf("child kind = %q, want group", result.Children[0].Node.Kind)
+	}
+}
+
+func TestGraphMemoryChildren(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	resp, err := http.Get(srv.URL + "/api/v1/graph/nodes/memory:mem-1/children")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var result models.GraphExpansion
+	json.NewDecoder(resp.Body).Decode(&result)
+	if len(result.Children) == 0 {
+		t.Fatal("got no graph children")
+	}
+
+	kinds := map[string]bool{}
+	for _, child := range result.Children {
+		kinds[child.Node.Kind] = true
+	}
+	if !kinds["topic"] {
+		t.Error("expected a topic child")
+	}
+	if !kinds["session"] {
+		t.Error("expected a related session child")
+	}
+}
+
+func TestGraphSearchEndpoint(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	resp, err := http.Get(srv.URL + "/api/v1/graph/search?q=Thinking")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Errorf("status = %d, want 200", resp.StatusCode)
+	}
+
+	var results []models.GraphNode
+	json.NewDecoder(resp.Body).Decode(&results)
+	if len(results) == 0 {
+		t.Fatal("graph search returned no results")
+	}
+	if results[0].Kind != "memory" {
+		t.Errorf("first result kind = %q, want memory", results[0].Kind)
+	}
+}
+
+func TestGraphSearchRequiresQuery(t *testing.T) {
+	srv, _ := testServer(t)
+
+	resp, err := http.Get(srv.URL + "/api/v1/graph/search")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 400 {
+		t.Errorf("status = %d, want 400", resp.StatusCode)
 	}
 }
 

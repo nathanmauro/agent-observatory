@@ -118,6 +118,54 @@ func TestSessionCRUD(t *testing.T) {
 	}
 }
 
+func TestSessionUpsertPreservesNonEmptyFields(t *testing.T) {
+	d := testDB(t)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	d.UpsertAgent(ctx, models.Agent{ID: "agent-1", Type: "codex", Name: "Codex", CreatedAt: now, UpdatedAt: now})
+
+	session := models.Session{
+		ID: "sess-1", AgentID: "agent-1", ExternalID: "ext-1",
+		SourcePath: "/test/session.jsonl", ProjectPath: "/home/user/project",
+		Title: "Useful title", Status: "active",
+		StartedAt: now, UpdatedAt: now,
+		MessageCount: 3, Summary: "summary",
+	}
+	if err := d.UpsertSession(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+
+	partial := models.Session{
+		ID: "sess-1", AgentID: "agent-1", SourcePath: "/test/session.jsonl",
+		StartedAt: now, UpdatedAt: now.Add(time.Minute),
+		MessageCount: 3,
+	}
+	if err := d.UpsertSession(ctx, partial); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := d.GetSession(ctx, "sess-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ExternalID != "ext-1" {
+		t.Errorf("ExternalID = %q, want ext-1", got.ExternalID)
+	}
+	if got.ProjectPath != "/home/user/project" {
+		t.Errorf("ProjectPath = %q, want /home/user/project", got.ProjectPath)
+	}
+	if got.Title != "Useful title" {
+		t.Errorf("Title = %q, want Useful title", got.Title)
+	}
+	if got.Status != "active" {
+		t.Errorf("Status = %q, want active", got.Status)
+	}
+	if got.Summary != "summary" {
+		t.Errorf("Summary = %q, want summary", got.Summary)
+	}
+}
+
 func TestSessionListAndPagination(t *testing.T) {
 	d := testDB(t)
 	ctx := context.Background()
@@ -130,8 +178,8 @@ func TestSessionListAndPagination(t *testing.T) {
 			ID: "sess-" + string(rune('a'+i)), AgentID: "agent-1",
 			ExternalID: "ext-" + string(rune('a'+i)),
 			SourcePath: "/test/" + string(rune('a'+i)) + ".jsonl",
-			Title:  "Session " + string(rune('A'+i)),
-			Status: "active", StartedAt: base, UpdatedAt: base.Add(time.Duration(i) * time.Minute),
+			Title:      "Session " + string(rune('A'+i)),
+			Status:     "active", StartedAt: base, UpdatedAt: base.Add(time.Duration(i) * time.Minute),
 		}
 		if err := d.UpsertSession(ctx, s); err != nil {
 			t.Fatal(err)
@@ -171,8 +219,9 @@ func TestEventsInsertAndQuery(t *testing.T) {
 
 	events := []models.SessionEvent{
 		{ID: "ev-1", SessionID: "sess-1", AgentID: "a1", Sequence: 1, Timestamp: now, Role: "user", Kind: models.EventMessage, Content: "Hello", ContentHash: "h1"},
-		{ID: "ev-2", SessionID: "sess-1", AgentID: "a1", Sequence: 2, Timestamp: now, Role: "assistant", Kind: models.EventMessage, Content: "Hi there", ContentHash: "h2"},
-		{ID: "ev-3", SessionID: "sess-1", AgentID: "a1", Sequence: 3, Timestamp: now, Role: "assistant", Kind: models.EventToolUse, ToolName: "Read", ContentHash: "h3"},
+		{ID: "ev-2", SessionID: "sess-1", AgentID: "a1", Sequence: 2, Timestamp: now, Role: "assistant", Kind: models.EventThinking, Content: models.EncryptedReasoningContent, ContentHash: "h2"},
+		{ID: "ev-3", SessionID: "sess-1", AgentID: "a1", Sequence: 3, Timestamp: now, Role: "assistant", Kind: models.EventMessage, Content: "Hi there", ContentHash: "h3"},
+		{ID: "ev-4", SessionID: "sess-1", AgentID: "a1", Sequence: 4, Timestamp: now, Role: "assistant", Kind: models.EventToolUse, ToolName: "Read", ContentHash: "h4"},
 	}
 	if err := d.InsertEvents(ctx, events); err != nil {
 		t.Fatal(err)
@@ -196,6 +245,11 @@ func TestEventsInsertAndQuery(t *testing.T) {
 	if len(resp2.Data) != 2 {
 		t.Fatalf("cursor query: got %d events, want 2", len(resp2.Data))
 	}
+	for _, ev := range resp2.Data {
+		if ev.Content == models.EncryptedReasoningContent {
+			t.Fatal("encrypted reasoning should not be returned")
+		}
+	}
 }
 
 func TestFTSSearch(t *testing.T) {
@@ -212,6 +266,11 @@ func TestFTSSearch(t *testing.T) {
 		ID: "ev-1", SessionID: "sess-1", AgentID: "a1", Sequence: 1,
 		Timestamp: now, Role: "user", Kind: models.EventMessage,
 		Content: "Fix the login validation error", ContentHash: "h1",
+	})
+	d.InsertEvent(ctx, models.SessionEvent{
+		ID: "ev-2", SessionID: "sess-1", AgentID: "a1", Sequence: 2,
+		Timestamp: now, Role: "assistant", Kind: models.EventThinking,
+		Content: models.EncryptedReasoningContent, ContentHash: "h2",
 	})
 
 	results, err := d.Search(ctx, "authentication", 10)
@@ -243,6 +302,16 @@ func TestFTSSearch(t *testing.T) {
 	}
 	if !foundEvent {
 		t.Error("event not found in FTS search")
+	}
+
+	hiddenResults, err := d.Search(ctx, "encrypted", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range hiddenResults {
+		if r.Type == "event" {
+			t.Fatal("encrypted reasoning should not be returned in search results")
+		}
 	}
 }
 
@@ -425,7 +494,7 @@ func BenchmarkFTSSearch(b *testing.B) {
 		id := "sess-" + time.Now().Format("150405.000") + string(rune('a'+i%26))
 		d.UpsertSession(ctx, models.Session{
 			ID: id, AgentID: "a1", ExternalID: id, SourcePath: "/bench/" + id,
-			Title: "Session about authentication and database queries",
+			Title:     "Session about authentication and database queries",
 			StartedAt: now, UpdatedAt: now,
 		})
 	}

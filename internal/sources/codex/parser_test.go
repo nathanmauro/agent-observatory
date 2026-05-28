@@ -26,8 +26,8 @@ func TestParseSession(t *testing.T) {
 	if result.ProjectPath != "/home/user/api" {
 		t.Errorf("ProjectPath = %q, want %q", result.ProjectPath, "/home/user/api")
 	}
-	if result.Title != "Add rate limiting to the API endpoints" {
-		t.Errorf("Title = %q, want %q", result.Title, "Add rate limiting to the API endpoints")
+	if result.Title != "Add Rate Limiting API Endpoints" {
+		t.Errorf("Title = %q, want %q", result.Title, "Add Rate Limiting API Endpoints")
 	}
 	if result.UserMsgCount != 1 {
 		t.Errorf("UserMsgCount = %d, want 1", result.UserMsgCount)
@@ -42,7 +42,6 @@ func TestParseSession(t *testing.T) {
 		models.EventMessage,
 		models.EventToolUse,
 		models.EventToolResult,
-		models.EventThinking,
 		models.EventMessage,
 		models.EventMeta,
 	}
@@ -68,9 +67,10 @@ func TestParseSession(t *testing.T) {
 		t.Errorf("function_call_output.ToolOutput = %q", fcoEv.ToolOutput)
 	}
 
-	reasoningEv := result.Events[5]
-	if reasoningEv.Content != "[encrypted reasoning]" {
-		t.Errorf("reasoning.Content = %q, want %q", reasoningEv.Content, "[encrypted reasoning]")
+	for _, ev := range result.Events {
+		if ev.Content == models.EncryptedReasoningContent {
+			t.Fatal("encrypted reasoning should not be parsed into a visible event")
+		}
 	}
 }
 

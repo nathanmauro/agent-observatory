@@ -20,8 +20,8 @@ func TestParseSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if result.Title != "Add unit tests for the parser" {
-		t.Errorf("Title = %q, want %q", result.Title, "Add unit tests for the parser")
+	if result.Title != "Add Unit Tests Parser" {
+		t.Errorf("Title = %q, want %q", result.Title, "Add Unit Tests Parser")
 	}
 	if result.UserMsgCount != 2 {
 		t.Errorf("UserMsgCount = %d, want 2", result.UserMsgCount)

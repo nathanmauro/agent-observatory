@@ -2,9 +2,9 @@
 
 ## Current Phase
 
-**Phase 5: Hardening** — tests, benchmarks, config file, README
+**Phase 7: Memory Graph + Mobile** — read-only graph API over indexed data plus a native Android tree browser
 
-## Status: Built — ready to merge
+## Status: In progress on `feature/phase-7-graph-mobile` (ships Phase 6 titles + Phase 7 graph/mobile together)
 
 ## What's Done
 
@@ -37,7 +37,7 @@
 - [x] Multi-page routing, agent filter chips, memory browser, timeline, unified search
 - [x] All 5 pages verified in headless browser with real data
 
-### Phase 5 Hardening
+### Phase 5 Hardening (merged)
 
 #### Tests
 - [x] Redacted fixture files per agent (Claude JSONL, Codex JSONL, Augment JSON, Cursor JSONL)
@@ -59,9 +59,52 @@
 - [x] Makefile targets: build, dev, test, bench, install, clean
 - [x] README with quickstart, commands, configuration, architecture, privacy
 
+### Phase 6 Session Titles (complete — ships with Phase 7)
+
+- [x] Shared title normalization for prompt-derived titles
+- [x] Claude fallback to first user prompt when `ai-title` is absent
+- [x] Non-GUID fallback titles from project + agent + session kind
+- [x] Session upsert conflict fixed on stable session id
+- [x] Verify refreshed local dashboard after full reindex
+
+### Phase 7 Memory Graph + Mobile
+
+Provenance: scaffolded in Codex session `019e6e5d-3f06-7143-b5e3-3a674ed4a7fd` (2026-05-28).
+Intent: blend Agent Observatory (data spine) with a native mobile interface — tap nodes
+to expand like a tree. V1 is a read-only *memory graph*, not a session-trace UI. The
+recovered design north star is the "Tree of Souls" / Mycelium idea (branches, leaves,
+"thinking up" = expanding upward from raw records into topics, projects, sessions, and
+memory clusters); drag-to-recombine and live local-model generation are deferred.
+
+Backend (Go) — read-only graph projection, **no DB migration**, schema-free (node IDs
+encode what they point at; expansions read existing sessions, events, memory docs, FTS):
+
+- [x] `GET /api/v1/graph/root` — agents as top-level nodes
+- [x] `GET /api/v1/graph/nodes/{id}/children` — lazy single-node expansion, cursor paging
+- [x] `GET /api/v1/graph/search?q=` — node search
+- [x] Public models: `GraphNode`, `GraphEdge`, `GraphExpansion` (`internal/models/models.go`)
+- [x] Projection logic in `internal/db/graph.go`; handlers in `internal/api/api.go`
+- [x] Go tests: root/agent/memory expansion, search, requires-query (`internal/api/api_test.go`)
+
+Android client (`mobile/android`) — Kotlin, Jetpack Compose, Material 3, OkHttp, AGP 9:
+
+- [x] Setup screen (editable base URL), expandable tree browser, node detail sheet, search sheet, recent nodes
+- [x] Consumes the three graph endpoints; server stays localhost-only by default
+- [x] Default dev URL `http://10.0.2.2:3284` (emulator) or `adb reverse tcp:3284 tcp:3284` (device)
+- [ ] **Not yet compiled** — `:app:compileDebugKotlin` blocked on missing Android SDK / `ANDROID_HOME`. `gradle -p mobile/android tasks` resolves; install the Android SDK to build/run.
+
+PR workflow:
+
+- [ ] Push branch, open PR, squash merge, and peel next local handoff branch from `origin/main`
+
 ## What's Next
 
-Done for now. Future ideas: Playwright E2E tests, goreleaser, Homebrew tap.
+- Finish Phase 7 PR workflow using `~/.claude/skills/git-branch-pr-merge/SKILL.md`.
+- Install the Android SDK / set `ANDROID_HOME`, then compile and run the Compose app against a live server to verify the graph browser end-to-end (only `go test` + `gradle tasks` have passed so far).
+- Deferred mobile phases: drag-to-recombine graph, live local-model generation when a dragged branch crosses a threshold, and agentseq resume/launch actions.
+- Deferred product idea: recap-backed dynamic titles/summaries as a separate derived job, so session list rendering stays cheap.
+- Deferred product idea: session context editor that can inspect available tool calls, show hidden metadata on demand, and preview/replay what a tool call would add before execution.
+- Future hardening ideas: Playwright E2E tests, goreleaser, Homebrew tap.
 
 ## Blockers
 
@@ -76,4 +119,6 @@ None.
 | 2026-05-27 | feature/phase-2-live | merged | Phase 2: WebSocket broker, file watcher, process monitor. |
 | 2026-05-27 | feature/phase-3-multi-agent | merged | Phase 3: Source interface, Codex/Augment/Cursor adapters. All 4 agents indexed from real data. |
 | 2026-05-27 | feature/phase-4-product-ui | merged | Phase 4: Multi-page routing, agent chips, memory browser (523 files), timeline, unified search, stats dashboard. |
-| 2026-05-27 | feature/phase-5-hardening | built | Phase 5: 35 tests + 5 benchmarks, config file, README, Makefile targets. All pages verified in headless browser. |
+| 2026-05-27 | feature/phase-5-hardening | merged | Phase 5: 35 tests + 5 benchmarks, config file, README, Makefile targets. All pages verified in headless browser. |
+| 2026-05-28 | feature/phase-6-session-titles | folded into phase 7 | Phase 6: shared compact title normalizer, Claude prompt fallback, non-GUID fallback labels, session upsert fix. |
+| 2026-05-28 | feature/phase-7-graph-mobile | in progress | Phase 7: read-only memory graph API (no migration) + Android Compose tree browser. Scaffolded in Codex session 019e6e5d. Go tests pass; Android not yet compiled (no SDK). Phase 6 titles ship in the same commit. |

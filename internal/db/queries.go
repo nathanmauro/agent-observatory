@@ -144,8 +144,10 @@ func (d *DB) GetSessionEvents(ctx context.Context, sessionID string, limit int, 
 
 	q := `SELECT id, session_id, agent_id, sequence, timestamp, role, kind,
 			content, tool_name, tool_input_json, tool_output, files_json, raw_json, content_hash
-		FROM session_events WHERE session_id = ?`
-	args := []any{sessionID}
+		FROM session_events
+		WHERE session_id = ?
+			AND NOT (kind = ? AND content = ?)`
+	args := []any{sessionID, models.EventThinking, models.EncryptedReasoningContent}
 
 	if cursor != "" {
 		seq, err := strconv.Atoi(cursor)
@@ -208,6 +210,7 @@ func (d *DB) Search(ctx context.Context, query string, limit int) ([]models.Sear
 		JOIN session_events e ON f.rowid = e.rowid
 		LEFT JOIN agents a ON e.agent_id = a.id
 		WHERE events_fts MATCH ?
+			AND NOT (e.kind = ? AND e.content = ?)
 		ORDER BY f.rank
 		LIMIT ?`
 
@@ -235,7 +238,7 @@ func (d *DB) Search(ctx context.Context, query string, limit int) ([]models.Sear
 		return nil, err
 	}
 
-	eRows, err := d.sql.QueryContext(ctx, eventQ, query, limit)
+	eRows, err := d.sql.QueryContext(ctx, eventQ, query, models.EventThinking, models.EncryptedReasoningContent, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search events: %w", err)
 	}

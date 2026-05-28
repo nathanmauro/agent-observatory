@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,7 +13,7 @@ import (
 	"github.com/nathanmauro/agent-observatory/internal/sources"
 )
 
-const ParserVersion = "codex-v1"
+const ParserVersion = "codex-v4"
 
 type rawRecord struct {
 	Timestamp string          `json:"timestamp"`
@@ -217,17 +216,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						ContentHash: fmt.Sprintf("%s:fco", lineHash),
 					})
 				case "reasoning":
-					seq++
-					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
-						AgentID:     agentID,
-						Sequence:    seq,
-						Timestamp:   ts,
-						Role:        "assistant",
-						Kind:        models.EventThinking,
-						Content:     "[encrypted reasoning]",
-						ContentHash: lineHash,
-					})
+					continue
 				}
 			}
 		}
@@ -241,30 +230,10 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 		result.ProjectPath = projectPath
 	}
 	if firstUserMsg != "" {
-		result.Title = cleanTitle(firstUserMsg)
+		result.Title = sources.PromptTitle(firstUserMsg)
 	}
 
 	return result, nil
-}
-
-func cleanTitle(s string) string {
-	for strings.HasPrefix(s, "<") {
-		end := strings.Index(s, ">")
-		if end == -1 {
-			break
-		}
-		tagEnd := end + 1
-		closeTag := "</" + s[1:strings.IndexAny(s[1:], " >")+1] + ">"
-		if idx := strings.Index(s[tagEnd:], closeTag); idx != -1 {
-			s = strings.TrimSpace(s[tagEnd+idx+len(closeTag):])
-		} else {
-			s = strings.TrimSpace(s[tagEnd:])
-		}
-	}
-	if len(s) > 80 {
-		s = s[:80]
-	}
-	return s
 }
 
 func extractResponseText(raw json.RawMessage) string {

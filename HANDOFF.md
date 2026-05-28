@@ -1,66 +1,81 @@
-# Handoff — Agent Observatory
+# Handoff - Agent Observatory
 
-## For the next session
+## Current state
 
-You are picking up a greenfield Go + SolidJS project. Everything is planned, nothing is built yet.
+The project is a working local Go + SolidJS dashboard for indexing and browsing Claude Code, Codex CLI, Augment/Auggie, and Cursor sessions.
 
-### Start here
+Current branch:
 
-1. `cd ~/Developer/proj/agent-observatory`
-2. `git checkout -b feature/phase-1-mvp`
-3. Read `PLAN.md` for the checklist, `SPEC.md` for the full architecture
+```bash
+feature/phase-7-graph-mobile
+```
 
-### What exists
+This branch ships two things together (one commit): the finished Phase 6 title work plus the new Phase 7 memory-graph API and Android client.
 
-- `SPEC.md` — full architecture spec (reviewed and corrected by 4-agent orchestrated review)
-- `PLAN.md` — current phase, checklist, session log
-- `prompts.md` — prompt history (original → Codex-enhanced)
-- Claude Code skill at `~/.claude/skills/agent-observatory/` with references for architecture and source formats
+Phase 6 — session title quality:
 
-### What to build (Phase 1 MVP)
+- Shared compact title normalization lives in `internal/sources/title.go`.
+- Claude now falls back to the first user prompt when no `ai-title` record exists.
+- Codex, Cursor, and Augment use the same prompt-title normalizer for derived titles.
+- Opaque UUID/GUID titles are replaced with project + agent fallback labels.
+- Session upsert now conflicts on stable session id, which should stop duplicate primary-key log spam during watcher reindex.
 
-A Go server that parses Claude Code JSONL sessions into SQLite FTS5, serves a SolidJS frontend with session list + search. REST only, no WebSocket yet. Claude-only, no other agents yet.
+Phase 7 — memory graph + mobile (scaffolded in Codex session `019e6e5d-3f06-7143-b5e3-3a674ed4a7fd`, 2026-05-28):
 
-Target: ~20 files, ~830 lines.
+- Read-only graph projection over existing sessions, events, memory docs, and FTS — **no DB migration**. Node IDs encode what they point at; expansions are computed at request time.
+- New endpoints: `GET /api/v1/graph/root`, `GET /api/v1/graph/nodes/{id}/children` (lazy, cursor-paged), `GET /api/v1/graph/search?q=`.
+- New public models in `internal/models/models.go`: `GraphNode`, `GraphEdge`, `GraphExpansion`. Projection logic in `internal/db/graph.go`; handlers in `internal/api/api.go`; tests in `internal/api/api_test.go`.
+- Native Android client under `mobile/android` (Kotlin, Jetpack Compose, Material 3, OkHttp, AGP 9): setup screen, expandable tree browser, node detail sheet, search sheet, recent nodes. Tap a node to expand it like a tree. Server stays localhost-only by default.
+- **The Android app is not yet compiled.** `go test ./...` and `gradle -p mobile/android tasks` pass, but `:app:compileDebugKotlin` is blocked on a missing Android SDK / `ANDROID_HOME`. Install the SDK to build and run it.
 
-**Backend first order:**
-1. `go mod init github.com/nathanmauro/agent-observatory`
-2. SQLite migrations (schema in SPEC.md § SQLite Model)
-3. Claude Code parser (`~/.claude/projects/**/*.jsonl` — line-by-line, byte-offset incremental)
-4. REST handlers (chi router): health, agents, sessions, sessions/{id}, reindex
-5. Static embed of SolidJS build
+## Start here
 
-**Frontend second order:**
-1. `cd web && npm create vite@latest . -- --template solid-ts`
-2. SessionList, SessionDetail, SearchBar, API client
-3. Build → `web/dist/` → Go embeds it
+```bash
+cd ~/Developer/proj/agent-observatory
+git status --short --branch
+go test ./... -count=1
+make dev
+```
 
-### Key decisions already made
+Open the dashboard at:
 
-- **Go + SolidJS**: intentional learning project, not reuse of agentseq Python/React
-- **modernc.org/sqlite** over mattn/go-sqlite3: pure Go, no CGo, true single binary
-- **chi router**: lightweight, stdlib-compatible
-- **No WebSocket in Phase 1**: polling or manual reindex button
-- **Claude-only in Phase 1**: best-understood format, simplest adapter
-- **Localhost only**: bind 127.0.0.1, never upload data, never mutate agent dirs
+```text
+http://127.0.0.1:3284
+```
 
-### Verified local formats (from review agents)
+## Skills to use
 
-Claude Code JSONL records have mixed types:
-- Message records: `{"parentUuid":"...","isSidechain":false,"message":{"model":"claude-opus-4-7","role":"assistant","content":[...]}}`
-- Metadata records: `{"type":"last-prompt",...}`, `{"type":"ai-title",...}`
-- Fields to extract: `message.role`, `message.content`, `message.usage`, `isSidechain`, `parentUuid`
-- Parser must handle both message containers and metadata events
+Use `~/.claude/skills/agent-observatory/SKILL.md` for repo implementation work.
 
-Existing agentseq parser is 118 lines of Python — the Go port should be ~50-80 lines.
+Use `~/.claude/skills/git-branch-pr-merge/SKILL.md` for the branch lifecycle:
 
-### What NOT to do
+1. Work on `feature/phase-N-name`.
+2. Update `PLAN.md` if phase scope changed.
+3. Commit and push the feature branch.
+4. Create a PR with `gh pr create --body-file`.
+5. Squash merge with `gh pr merge --squash --delete-branch`.
+6. Fetch `origin/main`.
+7. Create or refresh the next local handoff branch from `origin/main`.
 
-- Don't touch `~/Developer/proj/claude-sessions/` (agentseq) — this is independent
-- Don't add WebSocket, process monitoring, or multi-agent support yet
-- Don't use CGo (kills the single-binary advantage)
-- Don't write agent files — read-only access to `~/.claude/`, `~/.codex/`, etc.
+Suggested command shape after a successful merge:
 
-### After Phase 1
+```bash
+git fetch origin
+git switch main
+git rebase origin/main
+git switch -c feature/phase-7-recaps origin/main
+```
 
-Update `PLAN.md` session log, merge branch, then `git checkout -b feature/phase-2-live` for WebSocket + process monitoring.
+## Verify before merge
+
+- `go test ./... -count=1`
+- Restart `make dev` after code changes so parser versions force a reindex.
+- Check `/sessions` for Claude and Codex rows that previously showed GUIDs.
+- Watch server logs for absence of repeated `UNIQUE constraint failed: sessions.id` during steady-state indexing.
+- Smoke the graph API against the live server: `curl -s 127.0.0.1:3284/api/v1/graph/root | jq`, then expand one returned child id via `/api/v1/graph/nodes/{id}/children`.
+- Android is verified only as far as `gradle -p mobile/android tasks`. Building/running the app needs the Android SDK; do not claim the mobile client works until it has been compiled and run against a live server.
+
+## Deferred
+
+- Recap-backed dynamic titles should be a separate derived-title job. It should not block session list rendering or require an LLM call during normal indexing.
+- Mobile follow-ups from the Phase 7 plan: drag-to-recombine graph, live local-model generation when a dragged branch crosses a threshold, and agentseq resume/launch actions. V1 is read-only browse-and-expand only.

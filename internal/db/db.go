@@ -11,16 +11,16 @@ import (
 type DB struct {
 	sql *sql.DB
 
-	stmtUpsertAgent      *sql.Stmt
-	stmtListAgents       *sql.Stmt
-	stmtUpsertSession    *sql.Stmt
-	stmtGetSession       *sql.Stmt
-	stmtInsertEvent      *sql.Stmt
-	stmtUpsertIngestion  *sql.Stmt
-	stmtGetIngestion     *sql.Stmt
-	stmtUpsertMemory     *sql.Stmt
-	stmtGetMemory        *sql.Stmt
-	stmtInsertTimeline   *sql.Stmt
+	stmtUpsertAgent     *sql.Stmt
+	stmtListAgents      *sql.Stmt
+	stmtUpsertSession   *sql.Stmt
+	stmtGetSession      *sql.Stmt
+	stmtInsertEvent     *sql.Stmt
+	stmtUpsertIngestion *sql.Stmt
+	stmtGetIngestion    *sql.Stmt
+	stmtUpsertMemory    *sql.Stmt
+	stmtGetMemory       *sql.Stmt
+	stmtInsertTimeline  *sql.Stmt
 }
 
 func Open(path string) (*DB, error) {
@@ -99,10 +99,17 @@ func (d *DB) prepareStatements() error {
 	d.stmtUpsertSession, err = d.sql.Prepare(`
 		INSERT INTO sessions (id, agent_id, external_id, source_path, project_path, title, status, started_at, updated_at, message_count, summary, metadata_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(agent_id, external_id, source_path) DO UPDATE SET
-			title=excluded.title, status=excluded.status, updated_at=excluded.updated_at,
-			message_count=excluded.message_count, summary=excluded.summary,
-			metadata_json=excluded.metadata_json, project_path=excluded.project_path`)
+		ON CONFLICT(id) DO UPDATE SET
+			agent_id=excluded.agent_id,
+			external_id=COALESCE(NULLIF(excluded.external_id, ''), external_id),
+			source_path=excluded.source_path,
+			title=COALESCE(NULLIF(excluded.title, ''), title),
+			status=COALESCE(NULLIF(excluded.status, ''), status),
+			updated_at=excluded.updated_at,
+			message_count=excluded.message_count,
+			summary=COALESCE(NULLIF(excluded.summary, ''), summary),
+			metadata_json=excluded.metadata_json,
+			project_path=COALESCE(NULLIF(excluded.project_path, ''), project_path)`)
 	if err != nil {
 		return fmt.Errorf("upsert session: %w", err)
 	}

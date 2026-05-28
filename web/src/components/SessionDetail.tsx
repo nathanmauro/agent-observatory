@@ -49,6 +49,7 @@ export default function SessionDetail(props: Props) {
 
 function EventRow(props: { event: SessionEvent }) {
   const e = () => props.event;
+  if (isEncryptedThinking(e())) return null;
 
   return (
     <div class={`event-row event-${e().kind} role-${e().role ?? "system"}`}>
@@ -62,19 +63,20 @@ function EventRow(props: { event: SessionEvent }) {
       </div>
       <Switch>
         <Match when={e().kind === "tool_use"}>
-          <div class="event-content tool-use">
-            <div class="tool-name">{e().tool_name}</div>
+          <details class="event-content tool-use tool-details">
+            <summary>Input ({payloadLength(e().tool_input).toLocaleString()} chars)</summary>
             <Show when={e().tool_input}>
-              <pre class="tool-input">{truncate(e().tool_input!, 2000)}</pre>
+              <pre class="tool-input">{formatToolPayload(e().tool_input!, 5000)}</pre>
             </Show>
-          </div>
+          </details>
         </Match>
         <Match when={e().kind === "tool_result"}>
-          <div class="event-content tool-result">
+          <details class="event-content tool-result tool-details">
+            <summary>Output ({payloadLength(e().tool_output).toLocaleString()} chars)</summary>
             <Show when={e().tool_output}>
-              <pre class="tool-output">{truncate(e().tool_output!, 2000)}</pre>
+              <pre class="tool-output">{formatToolPayload(e().tool_output!, 5000)}</pre>
             </Show>
-          </div>
+          </details>
         </Match>
         <Match when={e().kind === "thinking"}>
           <details class="event-content thinking">
@@ -96,4 +98,27 @@ function EventRow(props: { event: SessionEvent }) {
       </Switch>
     </div>
   );
+}
+
+function isEncryptedThinking(event: SessionEvent): boolean {
+  return event.kind === "thinking" && event.content?.trim() === "[encrypted reasoning]";
+}
+
+function payloadLength(value?: string): number {
+  return value?.length ?? 0;
+}
+
+function formatToolPayload(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return truncate(JSON.stringify(JSON.parse(trimmed), null, 2), maxChars);
+    } catch {
+      // Fall back to the original payload if it is not valid JSON.
+    }
+  }
+
+  return truncate(value, maxChars);
 }

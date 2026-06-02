@@ -96,9 +96,14 @@ func (d *DB) prepareStatements() error {
 		return fmt.Errorf("list agents: %w", err)
 	}
 
+	// trace_id/root_span_id/conversation_id are session-intrinsic (set by the indexer from the
+	// parse) and overwrite-if-nonempty. parent_session_id/spawn_event_id/spawn_kind/depth are
+	// maintained by the lineage layer (AddLineageEdge) and are intentionally NOT in the DO UPDATE
+	// SET clause, so a re-index never clobbers lineage — they only take their inserted defaults
+	// (spawn_kind='root', depth=0) when the session row is first created.
 	d.stmtUpsertSession, err = d.sql.Prepare(`
-		INSERT INTO sessions (id, agent_id, external_id, source_path, project_path, title, status, started_at, updated_at, message_count, summary, metadata_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (id, agent_id, external_id, source_path, project_path, title, status, started_at, updated_at, message_count, summary, metadata_json, trace_id, root_span_id, parent_session_id, spawn_event_id, spawn_kind, depth, conversation_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			agent_id=excluded.agent_id,
 			external_id=COALESCE(NULLIF(excluded.external_id, ''), external_id),
@@ -109,20 +114,36 @@ func (d *DB) prepareStatements() error {
 			message_count=excluded.message_count,
 			summary=COALESCE(NULLIF(excluded.summary, ''), summary),
 			metadata_json=excluded.metadata_json,
-			project_path=COALESCE(NULLIF(excluded.project_path, ''), project_path)`)
+			project_path=COALESCE(NULLIF(excluded.project_path, ''), project_path),
+			trace_id=COALESCE(NULLIF(excluded.trace_id, ''), trace_id),
+			root_span_id=COALESCE(NULLIF(excluded.root_span_id, ''), root_span_id),
+			conversation_id=COALESCE(NULLIF(excluded.conversation_id, ''), conversation_id)`)
 	if err != nil {
 		return fmt.Errorf("upsert session: %w", err)
 	}
 
-	d.stmtGetSession, err = d.sql.Prepare(`SELECT id, agent_id, external_id, source_path, project_path, title, status, started_at, updated_at, message_count, summary, metadata_json FROM sessions WHERE id = ?`)
+	d.stmtGetSession, err = d.sql.Prepare(`SELECT id, agent_id, external_id, source_path, project_path, title, status, started_at, updated_at, message_count, summary, metadata_json, trace_id, root_span_id, parent_session_id, spawn_event_id, spawn_kind, depth, conversation_id FROM sessions WHERE id = ?`)
 	if err != nil {
 		return fmt.Errorf("get session: %w", err)
 	}
 
+	// Conflict target is the deterministic PRIMARY KEY id (sha256 of agent:source:line_offset:block),
+	// not the (session_id,sequence,content_hash) composite — sequences can be renumbered on
+	// incremental tails, so the composite is not stable, but the id is. DO UPDATE backfills the
+	// correlation columns on re-ingest. content/tool_name/tool_output are deliberately NOT updated:
+	// events_fts is external-content with an AFTER INSERT trigger and no AFTER UPDATE trigger, so
+	// changing an indexed column on UPDATE would desync FTS (re-ingested lines are byte-identical
+	// anyway). Full reparses delete-then-reinsert (see indexer), so this path is for idempotency.
 	d.stmtInsertEvent, err = d.sql.Prepare(`
-		INSERT INTO session_events (id, session_id, agent_id, sequence, timestamp, role, kind, content, tool_name, tool_input_json, tool_output, files_json, raw_json, content_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(session_id, sequence, content_hash) DO NOTHING`)
+		INSERT INTO session_events (id, session_id, agent_id, sequence, timestamp, role, kind, content, tool_name, tool_input_json, tool_output, files_json, raw_json, content_hash, trace_id, span_id, parent_span_id, ts_unix_nano, observed_ts_unix_nano, event_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			session_id=excluded.session_id, agent_id=excluded.agent_id, sequence=excluded.sequence,
+			timestamp=excluded.timestamp, role=excluded.role, kind=excluded.kind,
+			files_json=excluded.files_json, raw_json=excluded.raw_json,
+			trace_id=excluded.trace_id, span_id=excluded.span_id, parent_span_id=excluded.parent_span_id,
+			ts_unix_nano=excluded.ts_unix_nano, observed_ts_unix_nano=excluded.observed_ts_unix_nano,
+			event_name=excluded.event_name`)
 	if err != nil {
 		return fmt.Errorf("insert event: %w", err)
 	}

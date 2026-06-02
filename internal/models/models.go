@@ -35,6 +35,18 @@ type Session struct {
 	MessageCount int       `json:"message_count"`
 	Summary      string    `json:"summary,omitempty"`
 	MetadataJSON string    `json:"-"`
+
+	// Correlation spine (OTel GenAI semantic conventions; see internal/db/closure.go).
+	// TraceID groups all spans of one logical run; RootSpanID is the session's first span.
+	// ParentSessionID/SpawnEventID/SpawnKind/Depth are denormalized hints maintained from
+	// session_lineage/session_closure (the source of truth for lineage distance).
+	TraceID         string `json:"trace_id,omitempty"`
+	RootSpanID      string `json:"root_span_id,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	SpawnEventID    string `json:"spawn_event_id,omitempty"`
+	SpawnKind       string `json:"spawn_kind,omitempty"` // root|subagent|resume|fork|handoff
+	Depth           int    `json:"depth"`
+	ConversationID  string `json:"conversation_id,omitempty"`
 }
 
 type EventKind string
@@ -65,6 +77,17 @@ type SessionEvent struct {
 	FilesJSON     string    `json:"-"`
 	RawJSON       string    `json:"-"`
 	ContentHash   string    `json:"-"`
+
+	// Correlation spine. SpanID/ParentSpanID are derived from native agent lineage
+	// (Claude uuid/parentUuid; Codex call_id) and are stable across re-ingest.
+	// TsUnixNano/ObservedTsUnixNano are 0 when unknown (persisted as NULL, never the
+	// time.Time{} sentinel). EventName follows OTel GenAI conventions.
+	TraceID            string `json:"trace_id,omitempty"`
+	SpanID             string `json:"span_id,omitempty"`
+	ParentSpanID       string `json:"parent_span_id,omitempty"`
+	TsUnixNano         int64  `json:"ts_unix_nano,omitempty"`
+	ObservedTsUnixNano int64  `json:"observed_ts_unix_nano,omitempty"`
+	EventName          string `json:"event_name,omitempty"`
 }
 
 type IngestionState struct {
@@ -77,6 +100,30 @@ type IngestionState struct {
 	OffsetBytes    int64     `json:"offset_bytes,omitempty"`
 	LastIngestedAt time.Time `json:"last_ingested_at"`
 	Error          string    `json:"error,omitempty"`
+}
+
+// LineageEdge is one parent->child spawn relationship between sessions.
+// Source distinguishes deterministic edges (which build session_closure) from
+// heuristic candidates (source="heuristic", never fed into the primary closure).
+type LineageEdge struct {
+	ParentSessionID string  `json:"parent_session_id"`
+	ChildSessionID  string  `json:"child_session_id"`
+	Relation        string  `json:"relation"` // subagent|resume|fork|handoff
+	Source          string  `json:"source"`   // native|heuristic
+	SpawnEventID    string  `json:"spawn_event_id,omitempty"`
+	LagMS           int64   `json:"lag_ms,omitempty"`
+	Confidence      float64 `json:"confidence,omitempty"`
+	EvidenceJSON    string  `json:"evidence_json,omitempty"`
+	TraceID         string  `json:"trace_id,omitempty"`
+}
+
+// ThreadDistanceResult is the tree distance between two sessions over the
+// deterministic lineage forest: min over shared ancestors of (depth(anc,a)+depth(anc,b)).
+type ThreadDistanceResult struct {
+	SessionA string `json:"session_a"`
+	SessionB string `json:"session_b"`
+	Distance int    `json:"distance"`
+	Related  bool   `json:"related"`
 }
 
 type SearchResult struct {

@@ -40,6 +40,8 @@ func (d *DB) GetSession(ctx context.Context, id string) (*models.Session, error)
 		&s.ID, &s.AgentID, &s.ExternalID, &s.SourcePath, &s.ProjectPath,
 		&s.Title, &s.Status, &startedStr, &updatedStr,
 		&s.MessageCount, &s.Summary, &s.MetadataJSON,
+		&s.TraceID, &s.RootSpanID, &s.ParentSessionID, &s.SpawnEventID,
+		&s.SpawnKind, &s.Depth, &s.ConversationID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -62,7 +64,8 @@ func (d *DB) ListSessions(ctx context.Context, agentID, projectPath, query strin
 
 	if query != "" {
 		q := `SELECT s.id, s.agent_id, s.external_id, s.source_path, s.project_path,
-				s.title, s.status, s.started_at, s.updated_at, s.message_count, s.summary, s.metadata_json
+				s.title, s.status, s.started_at, s.updated_at, s.message_count, s.summary, s.metadata_json,
+				s.trace_id, s.root_span_id, s.parent_session_id, s.spawn_event_id, s.spawn_kind, s.depth, s.conversation_id
 			FROM sessions s
 			JOIN sessions_fts f ON f.rowid = s.rowid
 			WHERE sessions_fts MATCH ?`
@@ -85,7 +88,8 @@ func (d *DB) ListSessions(ctx context.Context, agentID, projectPath, query strin
 		rows, err = d.sql.QueryContext(ctx, q, args...)
 	} else {
 		q := `SELECT id, agent_id, external_id, source_path, project_path,
-				title, status, started_at, updated_at, message_count, summary, metadata_json
+				title, status, started_at, updated_at, message_count, summary, metadata_json,
+				trace_id, root_span_id, parent_session_id, spawn_event_id, spawn_kind, depth, conversation_id
 			FROM sessions WHERE 1=1`
 		args := []any{}
 
@@ -118,6 +122,8 @@ func (d *DB) ListSessions(ctx context.Context, agentID, projectPath, query strin
 			&s.ID, &s.AgentID, &s.ExternalID, &s.SourcePath, &s.ProjectPath,
 			&s.Title, &s.Status, &startedStr, &updatedStr,
 			&s.MessageCount, &s.Summary, &s.MetadataJSON,
+			&s.TraceID, &s.RootSpanID, &s.ParentSessionID, &s.SpawnEventID,
+			&s.SpawnKind, &s.Depth, &s.ConversationID,
 		); err != nil {
 			return nil, err
 		}
@@ -143,7 +149,8 @@ func (d *DB) GetSessionEvents(ctx context.Context, sessionID string, limit int, 
 	}
 
 	q := `SELECT id, session_id, agent_id, sequence, timestamp, role, kind,
-			content, tool_name, tool_input_json, tool_output, files_json, raw_json, content_hash
+			content, tool_name, tool_input_json, tool_output, files_json, raw_json, content_hash,
+			trace_id, span_id, parent_span_id, ts_unix_nano, observed_ts_unix_nano, event_name
 		FROM session_events
 		WHERE session_id = ?
 			AND NOT (kind = ? AND content = ?)`
@@ -170,14 +177,18 @@ func (d *DB) GetSessionEvents(ctx context.Context, sessionID string, limit int, 
 	for rows.Next() {
 		var e models.SessionEvent
 		var tsStr string
+		var tsNano, observedNano sql.NullInt64
 		if err := rows.Scan(
 			&e.ID, &e.SessionID, &e.AgentID, &e.Sequence, &tsStr,
 			&e.Role, &e.Kind, &e.Content, &e.ToolName, &e.ToolInputJSON,
 			&e.ToolOutput, &e.FilesJSON, &e.RawJSON, &e.ContentHash,
+			&e.TraceID, &e.SpanID, &e.ParentSpanID, &tsNano, &observedNano, &e.EventName,
 		); err != nil {
 			return nil, err
 		}
 		e.Timestamp, _ = time.Parse(time.RFC3339, tsStr)
+		e.TsUnixNano = tsNano.Int64
+		e.ObservedTsUnixNano = observedNano.Int64
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
@@ -303,15 +314,14 @@ func (d *DB) UpsertSession(ctx context.Context, s models.Session) error {
 		s.ID, s.AgentID, s.ExternalID, s.SourcePath, s.ProjectPath,
 		s.Title, s.Status,
 		s.StartedAt.Format(time.RFC3339), s.UpdatedAt.Format(time.RFC3339),
-		s.MessageCount, s.Summary, s.MetadataJSON)
+		s.MessageCount, s.Summary, s.MetadataJSON,
+		s.TraceID, s.RootSpanID, s.ParentSessionID, s.SpawnEventID,
+		defaultStr(s.SpawnKind, "root"), s.Depth, s.ConversationID)
 	return err
 }
 
 func (d *DB) InsertEvent(ctx context.Context, e models.SessionEvent) error {
-	_, err := d.stmtInsertEvent.ExecContext(ctx,
-		e.ID, e.SessionID, e.AgentID, e.Sequence, e.Timestamp.Format(time.RFC3339Nano),
-		e.Role, e.Kind, e.Content, e.ToolName, e.ToolInputJSON,
-		e.ToolOutput, e.FilesJSON, e.RawJSON, e.ContentHash)
+	_, err := d.stmtInsertEvent.ExecContext(ctx, eventInsertArgs(e)...)
 	return err
 }
 
@@ -324,15 +334,83 @@ func (d *DB) InsertEvents(ctx context.Context, events []models.SessionEvent) err
 
 	stmt := tx.StmtContext(ctx, d.stmtInsertEvent)
 	for _, e := range events {
-		_, err := stmt.ExecContext(ctx,
-			e.ID, e.SessionID, e.AgentID, e.Sequence, e.Timestamp.Format(time.RFC3339Nano),
-			e.Role, e.Kind, e.Content, e.ToolName, e.ToolInputJSON,
-			e.ToolOutput, e.FilesJSON, e.RawJSON, e.ContentHash)
-		if err != nil {
+		if _, err := stmt.ExecContext(ctx, eventInsertArgs(e)...); err != nil {
 			return fmt.Errorf("insert event %s: %w", e.ID, err)
 		}
 	}
 	return tx.Commit()
+}
+
+// eventInsertArgs returns the positional args for stmtInsertEvent in exact column order.
+// ts_unix_nano is derived from Timestamp (NULL when zero, never the time.Time{} sentinel);
+// observed_ts_unix_nano is NULL when unset.
+func eventInsertArgs(e models.SessionEvent) []any {
+	return []any{
+		e.ID, e.SessionID, e.AgentID, e.Sequence, e.Timestamp.Format(time.RFC3339Nano),
+		e.Role, e.Kind, e.Content, e.ToolName, e.ToolInputJSON,
+		e.ToolOutput, e.FilesJSON, e.RawJSON, e.ContentHash,
+		e.TraceID, e.SpanID, e.ParentSpanID, tsNano(e.Timestamp), nanoOrNull(e.ObservedTsUnixNano), e.EventName,
+	}
+}
+
+// ReplaceSessionEvents atomically replaces all of a session's events in one transaction
+// (DELETE then re-INSERT). Used for a full reparse (parser-version bump or file
+// truncation/rotation) so the reparse is authoritative, deterministic ids land cleanly,
+// and a concurrent reader never observes the intermediate zero-events window. The events_ad
+// trigger keeps events_fts in sync on the delete.
+func (d *DB) ReplaceSessionEvents(ctx context.Context, sessionID string, events []models.SessionEvent) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM session_events WHERE session_id = ?", sessionID); err != nil {
+		return fmt.Errorf("delete events: %w", err)
+	}
+	stmt := tx.StmtContext(ctx, d.stmtInsertEvent)
+	for _, e := range events {
+		if _, err := stmt.ExecContext(ctx, eventInsertArgs(e)...); err != nil {
+			return fmt.Errorf("insert event %s: %w", e.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// MaxEventSequence returns the largest sequence stored for a session (0 if none).
+// Used to continue incremental-tail sequence numbering past the existing max,
+// fixing the seq=-1 reset that made tailed events sort before earlier ones.
+func (d *DB) MaxEventSequence(ctx context.Context, sessionID string) (int, error) {
+	var max sql.NullInt64
+	err := d.sql.QueryRowContext(ctx, "SELECT MAX(sequence) FROM session_events WHERE session_id = ?", sessionID).Scan(&max)
+	if err != nil {
+		return 0, err
+	}
+	if !max.Valid {
+		return 0, nil
+	}
+	return int(max.Int64), nil
+}
+
+func tsNano(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t.UnixNano()
+}
+
+func nanoOrNull(v int64) any {
+	if v == 0 {
+		return nil
+	}
+	return v
+}
+
+func defaultStr(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 func (d *DB) UpsertIngestion(ctx context.Context, s models.IngestionState) error {

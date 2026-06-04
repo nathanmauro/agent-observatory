@@ -7,10 +7,28 @@ The project is a working local Go + SolidJS dashboard for indexing and browsing 
 Current branch:
 
 ```bash
-feature/phase-7-graph-mobile
+feature/correlation-substrate
 ```
 
-This branch ships two things together (one commit): the finished Phase 6 title work plus the new Phase 7 memory-graph API and Android client.
+This branch ships the correlation spine (Stages 0-2) on top of the merged Phase
+7 memory graph/mobile work.
+
+Correlation spine:
+
+- Claude `uuid`/`parentUuid` and Codex `call_id` are persisted as stable
+  `span_id`/`parent_span_id` values. Codex tool call + tool output events share
+  the same tool span.
+- Event IDs are deterministic and line-offset based, so full re-ingest is
+  idempotent rather than duplicate-producing.
+- `session_lineage` records session parent/child edges. Deterministic edges build
+  `session_closure`; heuristic candidates are stored with provenance but do not
+  affect closure distance.
+- `ThreadDistance`, `Ancestors`, `Descendants`, and `LineageEdges` live in
+  `internal/db/closure.go`.
+- The feature is committed as `fdcb7ed Add correlation spine: native lineage +
+  session closure (Stages 0-2)` and PR #6 is open.
+
+Previously merged Phase 7 context:
 
 Phase 6 — session title quality:
 

@@ -13,16 +13,16 @@ import (
 	"github.com/nathanmauro/agent-observatory/internal/sources"
 )
 
-const ParserVersion = "augment-v1"
+const ParserVersion = "augment-v3"
 
 type sessionFile struct {
-	SessionID           string        `json:"sessionId"`
-	Created             string        `json:"created"`
-	Modified            string        `json:"modified"`
-	ChatHistory         []chatEntry   `json:"chatHistory"`
-	CustomTitle         string        `json:"customTitle"`
-	SubAgentCreditsUsed float64       `json:"subAgentCreditsUsed"`
-	SubAgentCostUsd     float64       `json:"subAgentCostUsd"`
+	SessionID           string      `json:"sessionId"`
+	Created             string      `json:"created"`
+	Modified            string      `json:"modified"`
+	ChatHistory         []chatEntry `json:"chatHistory"`
+	CustomTitle         string      `json:"customTitle"`
+	SubAgentCreditsUsed float64     `json:"subAgentCreditsUsed"`
+	SubAgentCostUsd     float64     `json:"subAgentCostUsd"`
 }
 
 type chatEntry struct {
@@ -56,7 +56,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, _ int64) (*sou
 		return nil, fmt.Errorf("unmarshal: %w", err)
 	}
 
-	title := sf.CustomTitle
+	title := sources.ProviderTitle(sf.CustomTitle)
 	if title == "" {
 		for _, entry := range sf.ChatHistory {
 			msg := strings.TrimSpace(entry.Exchange.RequestMessage)
@@ -71,10 +71,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, _ int64) (*sou
 			if strings.HasPrefix(msg, "<") || msg == "" {
 				continue
 			}
-			if len(msg) > 80 {
-				msg = msg[:80]
-			}
-			title = msg
+			title = sources.PromptTitle(msg)
 			break
 		}
 	}

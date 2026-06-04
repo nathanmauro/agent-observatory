@@ -1,6 +1,6 @@
 # Agent Observatory
 
-Local dashboard for monitoring AI coding agents. Indexes sessions, events, and memory from Claude Code, OpenAI Codex, Augment, and Cursor into a single searchable interface.
+Local dashboard for monitoring AI coding agents. Indexes sessions, events, memory, and cross-session lineage from Claude Code, OpenAI Codex, Augment, and Cursor into a single searchable interface.
 
 ## Quick start
 
@@ -69,6 +69,7 @@ CLI flags override config file values.
 - **Backend**: Go, SQLite (WAL mode) with FTS5 full-text search, WebSocket for real-time updates
 - **Frontend**: SolidJS with @solidjs/router, dark theme
 - **Parsers**: Per-agent adapters (JSONL for Claude/Codex/Cursor, JSON for Augment) with incremental parsing
+- **Correlation spine**: deterministic event IDs, native span lineage (`span_id`/`parent_span_id`), session-level lineage edges, and a materialized closure used for thread-distance queries
 
 See [SPEC.md](SPEC.md) for the full architecture and build plan.
 
@@ -79,6 +80,15 @@ See [SPEC.md](SPEC.md) for the full architecture and build plan.
 - **Timeline** — chronological feed of session and memory changes
 - **Memory** — browser for agent memory/config files (CLAUDE.md, Codex memories)
 - **Search** — full-text search across sessions, events, and memory
+
+## Correlation Spine
+
+Claude `uuid`/`parentUuid` and Codex `call_id` values are normalized into stable
+span IDs on each event. Session-level parent/child edges are stored in
+`session_lineage`; deterministic edges build `session_closure`, while
+`source="heuristic"` candidates are recorded for inspection but never shorten
+the closure. `ThreadDistance` is the minimum shared-ancestor distance over that
+deterministic forest.
 
 ## Privacy
 

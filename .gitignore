@@ -33,3 +33,5 @@ fixtures/real/
 /agent-observatory
 .playwright-mcp/
 .vite/
+mobile/android/.gradle/
+mobile/android/**/build/

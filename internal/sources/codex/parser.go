@@ -2,19 +2,23 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/nathanmauro/agent-observatory/internal/models"
 	"github.com/nathanmauro/agent-observatory/internal/sources"
 )
 
-const ParserVersion = "codex-v1"
+// codex-v5 reclaims native tool-call lineage (call_id -> shared tool span) and switches
+// event ids from random uuids to deterministic offset-addressed ids. The version bump
+// forces a full reparse so the new columns backfill (see indexer delete-before-reparse).
+const ParserVersion = "codex-v5"
 
 type rawRecord struct {
 	Timestamp string          `json:"timestamp"`
@@ -67,24 +71,37 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 		}
 	}
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	reader := bufio.NewReaderSize(r, 1024*1024)
 
 	seq := 0
 	var projectPath string
 	var firstUserMsg string
 
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		lineLen := int64(len(line)) + 1
-		result.OffsetBytes += lineLen
+	for {
+		lineStart := result.OffsetBytes
+		chunk, readErr := reader.ReadBytes('\n')
+		result.OffsetBytes += int64(len(chunk))
+		line := trimLineEnd(chunk)
+
+		// A real (non-EOF) read error must propagate, not be mistaken for end-of-input —
+		// otherwise the tail is silently dropped and the indexer commits the advanced
+		// offset, permanently skipping it. io.EOF is the normal terminal case.
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return result, fmt.Errorf("read %s: %w", sourcePath, readErr)
+		}
 
 		if len(line) == 0 {
+			if readErr != nil {
+				break
+			}
 			continue
 		}
 
 		var rec rawRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
+			if readErr != nil {
+				break
+			}
 			continue
 		}
 
@@ -123,7 +140,7 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 					}
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
+						ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:     agentID,
 						Sequence:    seq,
 						Timestamp:   ts,
@@ -131,11 +148,14 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						Kind:        models.EventMessage,
 						Content:     truncate(msg.Message, 10000),
 						ContentHash: lineHash,
+						TraceID:     codexTraceID(result.SessionID),
+						SpanID:      codexItemSpanID(result.SessionID, lineStart),
+						EventName:   sources.EventName(models.EventMessage, "user"),
 					})
 				case "agent_message":
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
+						ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:     agentID,
 						Sequence:    seq,
 						Timestamp:   ts,
@@ -143,11 +163,14 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						Kind:        models.EventMessage,
 						Content:     truncate(msg.Message, 10000),
 						ContentHash: lineHash,
+						TraceID:     codexTraceID(result.SessionID),
+						SpanID:      codexItemSpanID(result.SessionID, lineStart),
+						EventName:   sources.EventName(models.EventMessage, "assistant"),
 					})
 				case "task_started":
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
+						ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:     agentID,
 						Sequence:    seq,
 						Timestamp:   ts,
@@ -155,11 +178,14 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						Kind:        models.EventMeta,
 						Content:     "task_started",
 						ContentHash: lineHash,
+						TraceID:     codexTraceID(result.SessionID),
+						SpanID:      codexItemSpanID(result.SessionID, lineStart),
+						EventName:   sources.EventName(models.EventMeta, "system"),
 					})
 				case "task_complete":
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
+						ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:     agentID,
 						Sequence:    seq,
 						Timestamp:   ts,
@@ -167,6 +193,9 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						Kind:        models.EventMeta,
 						Content:     "task_complete",
 						ContentHash: lineHash,
+						TraceID:     codexTraceID(result.SessionID),
+						SpanID:      codexItemSpanID(result.SessionID, lineStart),
+						EventName:   sources.EventName(models.EventMeta, "system"),
 					})
 				}
 			}
@@ -179,21 +208,26 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 					text := extractResponseText(item.Content)
 					if text != "" {
 						seq++
+						role := roleOrDefault(item.Role, "assistant")
 						result.Events = append(result.Events, models.SessionEvent{
-							ID:          uuid.New().String(),
+							ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 							AgentID:     agentID,
 							Sequence:    seq,
 							Timestamp:   ts,
-							Role:        roleOrDefault(item.Role, "assistant"),
+							Role:        role,
 							Kind:        models.EventMessage,
 							Content:     truncate(text, 10000),
 							ContentHash: lineHash,
+							TraceID:     codexTraceID(result.SessionID),
+							SpanID:      codexItemSpanID(result.SessionID, lineStart),
+							EventName:   sources.EventName(models.EventMessage, role),
 						})
 					}
 				case "function_call":
+					// Pair the call with its output via call_id: both get the same tool span.
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:            uuid.New().String(),
+						ID:            sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:       agentID,
 						Sequence:      seq,
 						Timestamp:     ts,
@@ -202,11 +236,14 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						ToolName:      item.Name,
 						ToolInputJSON: truncate(string(item.Content), 50000),
 						ContentHash:   fmt.Sprintf("%s:fc", lineHash),
+						TraceID:       codexTraceID(result.SessionID),
+						SpanID:        codexToolSpanID(result.SessionID, item.CallID, lineStart),
+						EventName:     sources.EventName(models.EventToolUse, "assistant"),
 					})
 				case "function_call_output":
 					seq++
 					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
+						ID:          sources.EventID(agentID, sourcePath, lineStart, 0),
 						AgentID:     agentID,
 						Sequence:    seq,
 						Timestamp:   ts,
@@ -215,56 +252,29 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 						ToolName:    item.CallID,
 						ToolOutput:  truncate(item.Output, 50000),
 						ContentHash: fmt.Sprintf("%s:fco", lineHash),
+						TraceID:     codexTraceID(result.SessionID),
+						SpanID:      codexToolSpanID(result.SessionID, item.CallID, lineStart),
+						EventName:   sources.EventName(models.EventToolResult, "tool"),
 					})
 				case "reasoning":
-					seq++
-					result.Events = append(result.Events, models.SessionEvent{
-						ID:          uuid.New().String(),
-						AgentID:     agentID,
-						Sequence:    seq,
-						Timestamp:   ts,
-						Role:        "assistant",
-						Kind:        models.EventThinking,
-						Content:     "[encrypted reasoning]",
-						ContentHash: lineHash,
-					})
+					continue
 				}
 			}
 		}
-	}
 
-	if err := scanner.Err(); err != nil {
-		return result, fmt.Errorf("scanner: %w", err)
+		if readErr != nil {
+			break
+		}
 	}
 
 	if projectPath != "" {
 		result.ProjectPath = projectPath
 	}
 	if firstUserMsg != "" {
-		result.Title = cleanTitle(firstUserMsg)
+		result.Title = sources.PromptTitle(firstUserMsg)
 	}
 
 	return result, nil
-}
-
-func cleanTitle(s string) string {
-	for strings.HasPrefix(s, "<") {
-		end := strings.Index(s, ">")
-		if end == -1 {
-			break
-		}
-		tagEnd := end + 1
-		closeTag := "</" + s[1:strings.IndexAny(s[1:], " >")+1] + ">"
-		if idx := strings.Index(s[tagEnd:], closeTag); idx != -1 {
-			s = strings.TrimSpace(s[tagEnd+idx+len(closeTag):])
-		} else {
-			s = strings.TrimSpace(s[tagEnd:])
-		}
-	}
-	if len(s) > 80 {
-		s = s[:80]
-	}
-	return s
 }
 
 func extractResponseText(raw json.RawMessage) string {
@@ -318,4 +328,38 @@ func truncate(s string, max int) string {
 		return s
 	}
 	return s[:max]
+}
+
+func codexTraceID(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	return "codex:" + sessionID
+}
+
+// codexItemSpanID names a non-tool span by its byte offset (Codex events carry no native
+// span id). codexToolSpanID pairs a function_call with its function_call_output via
+// call_id so they share one tool span; if call_id is absent it falls back to the offset
+// so the span id stays unique and non-empty.
+func codexItemSpanID(sessionID string, lineStart int64) string {
+	if sessionID == "" {
+		return ""
+	}
+	return "codex:" + sessionID + ":item:" + strconv.FormatInt(lineStart, 10)
+}
+
+func codexToolSpanID(sessionID, callID string, lineStart int64) string {
+	if sessionID == "" {
+		return ""
+	}
+	if callID == "" {
+		return "codex:" + sessionID + ":item:" + strconv.FormatInt(lineStart, 10)
+	}
+	return "codex:" + sessionID + ":call:" + callID
+}
+
+func trimLineEnd(b []byte) []byte {
+	b = bytes.TrimSuffix(b, []byte("\n"))
+	b = bytes.TrimSuffix(b, []byte("\r"))
+	return b
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -37,6 +38,9 @@ func NewRouter(database *db.DB, ix *indexer.Indexer, broker *ws.Broker, mon *pro
 		r.Get("/search", handleSearch(database))
 		r.Get("/memory", handleListMemory(database))
 		r.Get("/memory/{id}", handleGetMemory(database))
+		r.Get("/graph/root", handleGraphRoot(database))
+		r.Get("/graph/nodes/{id}/children", handleGraphChildren(database))
+		r.Get("/graph/search", handleGraphSearch(database))
 		r.Get("/timeline", handleListTimeline(database))
 		r.Get("/stats", handleGetStats(database))
 		r.Get("/processes", handleListProcesses(mon))
@@ -182,6 +186,67 @@ func handleGetMemory(database *db.DB) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, doc)
+	}
+}
+
+func handleGraphRoot(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := queryInt(r, "limit", 50)
+		if limit > 100 {
+			limit = 100
+		}
+		resp, err := database.GraphRoot(r.Context(), limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+func handleGraphChildren(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := queryInt(r, "limit", 50)
+		if limit > 100 {
+			limit = 100
+		}
+		resp, err := database.GraphChildren(r.Context(),
+			chi.URLParam(r, "id"),
+			limit,
+			r.URL.Query().Get("cursor"),
+		)
+		if errors.Is(err, db.ErrGraphNodeNotFound) {
+			writeError(w, http.StatusNotFound, "graph node not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+func handleGraphSearch(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if q == "" {
+			writeError(w, http.StatusBadRequest, "q parameter is required")
+			return
+		}
+		limit := queryInt(r, "limit", 20)
+		if limit > 100 {
+			limit = 100
+		}
+		results, err := database.GraphSearch(r.Context(), q, limit)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if results == nil {
+			results = []models.GraphNode{}
+		}
+		writeJSON(w, http.StatusOK, results)
 	}
 }
 

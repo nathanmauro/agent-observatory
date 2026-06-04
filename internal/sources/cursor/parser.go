@@ -14,7 +14,7 @@ import (
 	"github.com/nathanmauro/agent-observatory/internal/sources"
 )
 
-const ParserVersion = "cursor-v1"
+const ParserVersion = "cursor-v3"
 
 type rawRecord struct {
 	Role    string          `json:"role"`
@@ -140,30 +140,10 @@ func ParseSession(r io.Reader, agentID string, sourcePath string, startOffset in
 	}
 
 	if firstUserMsg != "" {
-		result.Title = cleanTitle(firstUserMsg)
+		result.Title = sources.PromptTitle(firstUserMsg)
 	}
 
 	return result, nil
-}
-
-func cleanTitle(s string) string {
-	for strings.HasPrefix(s, "<") {
-		end := strings.Index(s, ">")
-		if end == -1 {
-			break
-		}
-		tagEnd := end + 1
-		closeTag := "</" + s[1:strings.IndexAny(s[1:], " >")+1] + ">"
-		if idx := strings.Index(s[tagEnd:], closeTag); idx != -1 {
-			s = strings.TrimSpace(s[tagEnd+idx+len(closeTag):])
-		} else {
-			s = strings.TrimSpace(s[tagEnd:])
-		}
-	}
-	if len(s) > 80 {
-		s = s[:80]
-	}
-	return s
 }
 
 func parseTimestamp(s string) time.Time {

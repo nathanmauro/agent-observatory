@@ -470,14 +470,11 @@ a { color: inherit; text-decoration: none; }
 }
 .event-content.message pre { color: var(--text-bright); }
 
-.tool-name {
-  font: 12px var(--mono);
-  font-weight: 600;
-  color: var(--accent);
-  margin-bottom: 4px;
-}
+.tool-details { margin-top: 2px; }
+.tool-details:not([open]) > pre { display: none; }
 .tool-input, .tool-output {
   font-size: 11px;
+  margin-top: 6px;
   padding: 6px 8px;
   border-radius: 4px;
   background: var(--bg);

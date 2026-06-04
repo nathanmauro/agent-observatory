@@ -16,10 +16,10 @@ import (
 )
 
 type Indexer struct {
-	db      *db.DB
-	bus     *events.Bus
-	srcs    []sources.Source
-	srcMap  map[string]sources.Source
+	db     *db.DB
+	bus    *events.Bus
+	srcs   []sources.Source
+	srcMap map[string]sources.Source
 }
 
 func New(database *db.DB, bus *events.Bus, srcs []sources.Source) *Indexer {
@@ -64,6 +64,15 @@ func (ix *Indexer) IndexAll(ctx context.Context) error {
 				}
 			}
 		}
+	}
+
+	// After all sources are indexed, infer cross-agent handoff candidates (shared project
+	// path + temporal nesting). These are heuristic candidates only — they never feed the
+	// deterministic closure or share a trace_id.
+	if n, err := ix.db.DeriveHeuristicLineage(ctx); err != nil {
+		log.Printf("derive heuristic lineage: %v", err)
+	} else if n > 0 {
+		log.Printf("inferred %d cross-agent handoff candidate(s)", n)
 	}
 	return nil
 }
@@ -148,32 +157,105 @@ func (ix *Indexer) indexFile(ctx context.Context, path string, src sources.Sourc
 	}
 
 	sessionID := deterministicID(path)
+	existingSession, err := ix.db.GetSession(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("get session: %w", err)
+	}
+
 	status := "unknown"
 	if result.UserMsgCount > 0 {
 		status = "active"
 	}
 
+	observedNano := time.Now().UTC().UnixNano()
 	for i := range result.Events {
 		result.Events[i].SessionID = sessionID
+		result.Events[i].ObservedTsUnixNano = observedNano
+	}
+	// Incremental tails continue sequence numbering past the existing max so newly
+	// appended events sort after earlier ones (the parser resets seq=-1 on incremental,
+	// which would otherwise place tailed events before the rest).
+	if startOffset > 0 && len(result.Events) > 0 {
+		if maxSeq, err := ix.db.MaxEventSequence(ctx, sessionID); err == nil {
+			for i := range result.Events {
+				result.Events[i].Sequence = maxSeq + i + 1
+			}
+		}
+	}
+
+	// Session-level correlation. trace_id groups the run; root_span_id is the first span.
+	// On incremental parses root_span_id is left empty so the upsert (COALESCE) never
+	// overwrites the established root with a mid-session span. Sources without native
+	// span ids (augment/cursor) fall back to a session-derived trace.
+	traceID, rootSpanID := "", ""
+	for _, ev := range result.Events {
+		if traceID == "" && ev.TraceID != "" {
+			traceID = ev.TraceID
+		}
+		if rootSpanID == "" && ev.SpanID != "" {
+			rootSpanID = ev.SpanID
+		}
+		if traceID != "" && rootSpanID != "" {
+			break
+		}
+	}
+	if startOffset > 0 {
+		rootSpanID = ""
+	}
+	if traceID == "" && startOffset == 0 && len(result.Events) > 0 {
+		traceID = "trace:" + sessionID
 	}
 
 	title := result.Title
-	if title == "" && result.SessionID != "" {
-		title = result.SessionID
+	if sources.LooksLikeOpaqueID(title) {
+		title = ""
+	}
+	if title == "" && startOffset > 0 && existingSession != nil {
+		title = existingSession.Title
+	}
+	if title == "" {
+		title = sources.FallbackTitle(agent.Name, projectPath, path)
+	}
+
+	externalID := result.SessionID
+	startedAt := result.StartedAt
+	updatedAt := result.UpdatedAt
+	messageCount := result.UserMsgCount
+	if startOffset > 0 && existingSession != nil {
+		if externalID == "" {
+			externalID = existingSession.ExternalID
+		}
+		if projectPath == "" {
+			projectPath = existingSession.ProjectPath
+		}
+		if status == "unknown" && existingSession.Status != "" {
+			status = existingSession.Status
+		}
+		if startedAt.IsZero() || (!existingSession.StartedAt.IsZero() && existingSession.StartedAt.Before(startedAt)) {
+			startedAt = existingSession.StartedAt
+		}
+		if updatedAt.IsZero() || updatedAt.Before(existingSession.UpdatedAt) {
+			updatedAt = existingSession.UpdatedAt
+		}
+		messageCount += existingSession.MessageCount
 	}
 
 	sess := models.Session{
-		ID:           sessionID,
-		AgentID:      agent.ID,
-		ExternalID:   result.SessionID,
-		SourcePath:   path,
-		ProjectPath:  projectPath,
-		Title:        title,
-		Status:       status,
-		StartedAt:    result.StartedAt,
-		UpdatedAt:    result.UpdatedAt,
-		MessageCount: result.UserMsgCount,
-		MetadataJSON: "{}",
+		ID:             sessionID,
+		AgentID:        agent.ID,
+		ExternalID:     externalID,
+		SourcePath:     path,
+		ProjectPath:    projectPath,
+		Title:          title,
+		Status:         status,
+		StartedAt:      startedAt,
+		UpdatedAt:      updatedAt,
+		MessageCount:   messageCount,
+		MetadataJSON:   "{}",
+		TraceID:        traceID,
+		RootSpanID:     rootSpanID,
+		SpawnKind:      "root",
+		ConversationID: externalID,
 	}
 	isNewSession := existing == nil || existing.ParserVersion != pv
 	if err := ix.db.UpsertSession(ctx, sess); err != nil {
@@ -188,14 +270,25 @@ func (ix *Indexer) indexFile(ctx context.Context, path string, src sources.Sourc
 		})
 	}
 
-	const batchSize = 500
-	for i := 0; i < len(result.Events); i += batchSize {
-		end := i + batchSize
-		if end > len(result.Events) {
-			end = len(result.Events)
+	// A full reparse (parser-version bump or file truncation/rotation) atomically REPLACES
+	// the session's events so no stale rows survive — letting deterministic ids land
+	// instead of accumulating duplicates alongside the old uuid-keyed rows — and so a
+	// concurrent reader never sees an empty window. Brand-new files (existing == nil) and
+	// incremental tails (startOffset > 0) just append in batches.
+	if startOffset == 0 && existing != nil {
+		if err := ix.db.ReplaceSessionEvents(ctx, sessionID, result.Events); err != nil {
+			return fmt.Errorf("replace events: %w", err)
 		}
-		if err := ix.db.InsertEvents(ctx, result.Events[i:end]); err != nil {
-			return fmt.Errorf("insert events batch at %d: %w", i, err)
+	} else {
+		const batchSize = 500
+		for i := 0; i < len(result.Events); i += batchSize {
+			end := i + batchSize
+			if end > len(result.Events) {
+				end = len(result.Events)
+			}
+			if err := ix.db.InsertEvents(ctx, result.Events[i:end]); err != nil {
+				return fmt.Errorf("insert events batch at %d: %w", i, err)
+			}
 		}
 	}
 	if ix.bus != nil && len(result.Events) > 0 {

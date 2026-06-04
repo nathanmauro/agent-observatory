@@ -100,7 +100,7 @@ func TestParseSessionNoTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Title != "Short task description here" {
+	if result.Title != "Short Task Description" {
 		t.Errorf("Title = %q, want derived from first message", result.Title)
 	}
 }

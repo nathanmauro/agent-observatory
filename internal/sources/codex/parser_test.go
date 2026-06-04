@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"errors"
 	"io"
 	"os"
 	"testing"
@@ -26,8 +27,8 @@ func TestParseSession(t *testing.T) {
 	if result.ProjectPath != "/home/user/api" {
 		t.Errorf("ProjectPath = %q, want %q", result.ProjectPath, "/home/user/api")
 	}
-	if result.Title != "Add rate limiting to the API endpoints" {
-		t.Errorf("Title = %q, want %q", result.Title, "Add rate limiting to the API endpoints")
+	if result.Title != "Add Rate Limiting API Endpoints" {
+		t.Errorf("Title = %q, want %q", result.Title, "Add Rate Limiting API Endpoints")
 	}
 	if result.UserMsgCount != 1 {
 		t.Errorf("UserMsgCount = %d, want 1", result.UserMsgCount)
@@ -42,7 +43,6 @@ func TestParseSession(t *testing.T) {
 		models.EventMessage,
 		models.EventToolUse,
 		models.EventToolResult,
-		models.EventThinking,
 		models.EventMessage,
 		models.EventMeta,
 	}
@@ -68,9 +68,76 @@ func TestParseSession(t *testing.T) {
 		t.Errorf("function_call_output.ToolOutput = %q", fcoEv.ToolOutput)
 	}
 
-	reasoningEv := result.Events[5]
-	if reasoningEv.Content != "[encrypted reasoning]" {
-		t.Errorf("reasoning.Content = %q, want %q", reasoningEv.Content, "[encrypted reasoning]")
+	for _, ev := range result.Events {
+		if ev.Content == models.EncryptedReasoningContent {
+			t.Fatal("encrypted reasoning should not be parsed into a visible event")
+		}
+	}
+}
+
+func TestCodexToolSpanPairing(t *testing.T) {
+	f, err := os.Open("testdata/session.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	result, err := ParseSession(f, "agent-codex", "/test/session.jsonl", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Events) != 7 {
+		t.Fatalf("got %d events, want 7", len(result.Events))
+	}
+
+	const trace = "codex:codex-sess-001"
+	for i, ev := range result.Events {
+		if ev.TraceID != trace {
+			t.Errorf("event[%d].TraceID = %q, want %q", i, ev.TraceID, trace)
+		}
+	}
+
+	// events[3] = function_call, events[4] = function_call_output, both call_id fc-1 ->
+	// one shared tool span. (function_call previously dropped call_id entirely.)
+	fc, fco := result.Events[3], result.Events[4]
+	want := "codex:codex-sess-001:call:fc-1"
+	if fc.SpanID != want {
+		t.Errorf("function_call SpanID = %q, want %q", fc.SpanID, want)
+	}
+	if fco.SpanID != want {
+		t.Errorf("function_call_output SpanID = %q, want %q", fco.SpanID, want)
+	}
+	if fc.ID == fco.ID {
+		t.Error("call and output share a span but must have distinct event ids")
+	}
+	// function_call_output's ToolName still carries the call_id (unchanged behavior).
+	if fco.ToolName != "fc-1" {
+		t.Errorf("function_call_output.ToolName = %q, want fc-1 (unchanged)", fco.ToolName)
+	}
+}
+
+func TestCodexDeterministicIDsStableAcrossReparse(t *testing.T) {
+	parseIDs := func() []string {
+		f, err := os.Open("testdata/session.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		res, err := ParseSession(f, "agent-codex", "/test/session.jsonl", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(res.Events))
+		for i, ev := range res.Events {
+			ids[i] = ev.ID
+		}
+		return ids
+	}
+	a, b := parseIDs(), parseIDs()
+	for i := range a {
+		if a[i] != b[i] || a[i] == "" {
+			t.Errorf("event[%d] id unstable/empty: %q vs %q", i, a[i], b[i])
+		}
 	}
 }
 
@@ -134,4 +201,30 @@ func (r *bytesReader) Read(p []byte) (int, error) {
 	n := copy(p, r.data[r.pos:])
 	r.pos += n
 	return n, nil
+}
+
+// errAfterReader yields all of data, then returns err (a non-EOF error) on the next read.
+type errAfterReader struct {
+	data []byte
+	pos  int
+	err  error
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, r.err
+	}
+	n := copy(p, r.data[r.pos:])
+	r.pos += n
+	return n, nil
+}
+
+// A non-EOF read error mid-stream must propagate, so the indexer aborts rather than
+// committing an advanced offset over a partial read.
+func TestCodexParsePropagatesReadError(t *testing.T) {
+	line := `{"timestamp":"2025-06-01T12:00:00.000Z","type":"session_meta","payload":{"id":"x","cwd":"/p"}}` + "\n"
+	r := &errAfterReader{data: []byte(line), err: errors.New("disk read failure")}
+	if _, err := ParseSession(r, "agent-codex", "/test/io.jsonl", 0); err == nil {
+		t.Fatal("expected a read error to propagate, got nil")
+	}
 }

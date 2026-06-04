@@ -121,6 +121,13 @@ sessions(
   message_count INTEGER NOT NULL DEFAULT 0,
   summary TEXT,
   metadata_json TEXT NOT NULL,
+  trace_id TEXT NOT NULL DEFAULT '',
+  root_span_id TEXT NOT NULL DEFAULT '',
+  parent_session_id TEXT NOT NULL DEFAULT '',
+  spawn_event_id TEXT NOT NULL DEFAULT '',
+  spawn_kind TEXT NOT NULL DEFAULT 'root',
+  depth INTEGER NOT NULL DEFAULT 0,
+  conversation_id TEXT NOT NULL DEFAULT '',
   UNIQUE(agent_id, external_id, source_path)
 );
 
@@ -139,7 +146,34 @@ session_events(
   files_json TEXT NOT NULL,
   raw_json TEXT,
   content_hash TEXT NOT NULL,
+  trace_id TEXT NOT NULL DEFAULT '',
+  span_id TEXT NOT NULL DEFAULT '',
+  parent_span_id TEXT NOT NULL DEFAULT '',
+  ts_unix_nano INTEGER,
+  observed_ts_unix_nano INTEGER,
+  event_name TEXT NOT NULL DEFAULT '',
   UNIQUE(session_id, sequence, content_hash)
+);
+
+session_lineage(
+  parent_session_id TEXT NOT NULL,
+  child_session_id TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'native',
+  spawn_event_id TEXT NOT NULL DEFAULT '',
+  lag_ms INTEGER NOT NULL DEFAULT 0,
+  confidence REAL NOT NULL DEFAULT 1.0,
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  trace_id TEXT NOT NULL DEFAULT '',
+  UNIQUE(parent_session_id, child_session_id, relation, source)
+);
+
+session_closure(
+  ancestor TEXT NOT NULL,
+  descendant TEXT NOT NULL,
+  depth INTEGER NOT NULL,
+  trace_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(ancestor, descendant)
 );
 
 memory_docs(
@@ -184,6 +218,15 @@ ingestion_state(
 
 Add FTS5 tables for `sessions`, `session_events`, and `memory_docs`. Use external-content FTS where practical. Enable `journal_mode=WAL`, `synchronous=NORMAL`, and prepared statements.
 
+Correlation-spine columns are added idempotently through `PRAGMA table_info`
+checks because the repository uses an idempotent migration list rather than a
+versioned migration table. `session_lineage` is the source of truth for
+session-to-session relationships. Deterministic edges (`source != 'heuristic'`)
+build `session_closure`; heuristic candidates are stored but excluded from the
+closure so low-confidence guesses cannot change thread distance. A partial
+unique index permits only one deterministic parent per child, keeping the
+deterministic graph a forest.
+
 ## Agent Parsing Strategy
 
 First implementation step: verify real local formats with `find`, `jq`, `sqlite3`, `file`, and small sampled fixtures. Do not assume undocumented schemas are stable.
@@ -193,12 +236,16 @@ Claude Code:
 - Stream line by line.
 - Tolerate partial final lines.
 - Normalize user, assistant, tool use, tool result, system, and summary records.
+- Derive event spans from native `uuid` / `parentUuid` lineage and use stable,
+  line-offset-based event IDs so re-ingest is idempotent.
 - Treat project path encoded in the Claude project directory as metadata.
 - Index `CLAUDE.md`, project memory files, commands, settings, and relevant markdown knowledge files.
 
 Codex CLI:
 - Discover JSONL sessions and SQLite databases under `~/.codex/`.
 - JSONL sessions (`sessions/YYYY/MM/DD/rollout-*.jsonl`) contain full conversation turns with record types: `session_meta`, `event_msg`, `response_item`. These include git state (`commit_hash`, `branch`, `repository_url`) and full `base_instructions`.
+- Derive tool-call spans from `call_id` so the call and output share one stable
+  tool span; use stable, line-offset-based event IDs so re-ingest is idempotent.
 - SQLite `logs_2.sqlite` (279 MB) contains raw log events (errors, debug info), NOT session transcripts. These are different data streams — do not treat as duplicates.
 - `codex-session-search.sqlite3` (218 MB) is Codex's own FTS index — read-only reference, do not rebuild.
 - Index git-versioned memory files under `~/.codex/memories/` (MEMORY.md, raw_memories.md, rollout_summaries/, extensions/chronicle/). Memory dir has its own `.git` history.

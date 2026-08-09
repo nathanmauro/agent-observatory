@@ -252,6 +252,53 @@ func TestEventsInsertAndQuery(t *testing.T) {
 	}
 }
 
+func TestGetSessionEventsHidesOnlyEmptyThinking(t *testing.T) {
+	d := testDB(t)
+	ctx := context.Background()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	d.UpsertAgent(ctx, models.Agent{ID: "a1", Type: "claude", Name: "Claude", CreatedAt: now, UpdatedAt: now})
+	d.UpsertSession(ctx, models.Session{
+		ID: "sess-1", AgentID: "a1", ExternalID: "e1", SourcePath: "/x",
+		StartedAt: now, UpdatedAt: now,
+	})
+
+	events := []models.SessionEvent{
+		{ID: "ev-1", SessionID: "sess-1", AgentID: "a1", Sequence: 1, Timestamp: now, Role: "assistant", Kind: models.EventThinking, Content: "", ContentHash: "h1"},
+		{ID: "ev-2", SessionID: "sess-1", AgentID: "a1", Sequence: 2, Timestamp: now, Role: "assistant", Kind: models.EventThinking, Content: " \n\t ", ContentHash: "h2"},
+		{ID: "ev-3", SessionID: "sess-1", AgentID: "a1", Sequence: 3, Timestamp: now, Role: "assistant", Kind: models.EventThinking, Content: models.EncryptedReasoningContent, ContentHash: "h3"},
+		{ID: "ev-4", SessionID: "sess-1", AgentID: "a1", Sequence: 4, Timestamp: now, Role: "assistant", Kind: models.EventThinking, Content: "real thinking", ContentHash: "h4"},
+		{ID: "ev-5", SessionID: "sess-1", AgentID: "a1", Sequence: 5, Timestamp: now, Role: "assistant", Kind: models.EventMessage, Content: "", ContentHash: "h5"},
+	}
+	if err := d.InsertEvents(ctx, events); err != nil {
+		t.Fatal(err)
+	}
+	_, err := d.sql.ExecContext(ctx, `
+		INSERT INTO session_events (id, session_id, agent_id, sequence, timestamp, role, kind, content, content_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+		"ev-6", "sess-1", "a1", 6, now.Format(time.RFC3339), "assistant", models.EventThinking, "h6")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := d.GetSessionEvents(ctx, "sess-1", 10, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data) != 2 {
+		t.Fatalf("got %d visible events, want 2", len(resp.Data))
+	}
+	if resp.Data[0].ID != "ev-4" {
+		t.Fatalf("first visible event = %q, want ev-4", resp.Data[0].ID)
+	}
+	if resp.Data[0].Content != "real thinking" {
+		t.Fatalf("real thinking content = %q", resp.Data[0].Content)
+	}
+	if resp.Data[1].ID != "ev-5" {
+		t.Fatalf("empty non-thinking event = %q, want ev-5", resp.Data[1].ID)
+	}
+}
+
 func TestFTSSearch(t *testing.T) {
 	d := testDB(t)
 	ctx := context.Background()
@@ -271,6 +318,16 @@ func TestFTSSearch(t *testing.T) {
 		ID: "ev-2", SessionID: "sess-1", AgentID: "a1", Sequence: 2,
 		Timestamp: now, Role: "assistant", Kind: models.EventThinking,
 		Content: models.EncryptedReasoningContent, ContentHash: "h2",
+	})
+	d.InsertEvent(ctx, models.SessionEvent{
+		ID: "ev-3", SessionID: "sess-1", AgentID: "a1", Sequence: 3,
+		Timestamp: now, Role: "assistant", Kind: models.EventThinking,
+		ToolName: "hiddenemptyneedle", Content: "  ", ContentHash: "h3",
+	})
+	d.InsertEvent(ctx, models.SessionEvent{
+		ID: "ev-4", SessionID: "sess-1", AgentID: "a1", Sequence: 4,
+		Timestamp: now, Role: "assistant", Kind: models.EventThinking,
+		Content: "visiblethinkingneedle", ContentHash: "h4",
 	})
 
 	results, err := d.Search(ctx, "authentication", 10)
@@ -312,6 +369,30 @@ func TestFTSSearch(t *testing.T) {
 		if r.Type == "event" {
 			t.Fatal("encrypted reasoning should not be returned in search results")
 		}
+	}
+
+	emptyThinkingResults, err := d.Search(ctx, "hiddenemptyneedle", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range emptyThinkingResults {
+		if r.Type == "event" {
+			t.Fatal("empty thinking should not be returned in search results")
+		}
+	}
+
+	visibleThinkingResults, err := d.Search(ctx, "visiblethinkingneedle", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundVisibleThinking := false
+	for _, r := range visibleThinkingResults {
+		if r.Type == "event" {
+			foundVisibleThinking = true
+		}
+	}
+	if !foundVisibleThinking {
+		t.Fatal("thinking with real content should be returned in search results")
 	}
 }
 

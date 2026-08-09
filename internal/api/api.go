@@ -16,6 +16,7 @@ import (
 	"github.com/nathanmauro/agent-observatory/internal/indexer"
 	"github.com/nathanmauro/agent-observatory/internal/models"
 	"github.com/nathanmauro/agent-observatory/internal/processes"
+	"github.com/nathanmauro/agent-observatory/internal/rag"
 	"github.com/nathanmauro/agent-observatory/internal/ws"
 )
 
@@ -26,6 +27,7 @@ func NewRouter(database *db.DB, ix *indexer.Indexer, broker *ws.Broker, mon *pro
 	r.Use(corsMiddleware)
 	r.Use(requestLogger)
 	r.Use(middleware.Recoverer)
+	ragService := rag.NewService(rag.DefaultConfig())
 
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version})
@@ -36,6 +38,12 @@ func NewRouter(database *db.DB, ix *indexer.Indexer, broker *ws.Broker, mon *pro
 		r.Get("/sessions", handleListSessions(database))
 		r.Get("/sessions/{id}", handleGetSession(database))
 		r.Get("/search", handleSearch(database))
+		r.Get("/session-search", handleSessionSearch(database))
+		r.Get("/session-search/fields", handleSessionSearchFields())
+		r.Get("/session-search/values", handleSessionSearchValues(database))
+		r.Get("/rag/status", handleRagStatus(ragService))
+		r.Get("/rag/search", handleRagSearch(ragService))
+		r.Post("/rag/ask", handleRagAsk(ragService))
 		r.Get("/memory", handleListMemory(database))
 		r.Get("/memory/{id}", handleGetMemory(database))
 		r.Get("/graph/root", handleGraphRoot(database))
@@ -146,6 +154,110 @@ func handleSearch(database *db.DB) http.HandlerFunc {
 			results = []models.SearchResult{}
 		}
 		writeJSON(w, http.StatusOK, results)
+	}
+}
+
+func handleSessionSearch(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if q == "" {
+			writeError(w, http.StatusBadRequest, "q parameter is required")
+			return
+		}
+		limit := queryInt(r, "limit", 50)
+		if limit > 100 {
+			limit = 100
+		}
+
+		results, err := database.SearchSessions(r.Context(), q, limit)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if results == nil {
+			results = []models.SearchResult{}
+		}
+		writeJSON(w, http.StatusOK, results)
+	}
+}
+
+func handleSessionSearchFields() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, db.SessionSearchFields())
+	}
+}
+
+func handleSessionSearchValues(database *db.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := queryInt(r, "limit", 20)
+		if limit > 50 {
+			limit = 50
+		}
+		values, err := database.SessionSearchValues(r.Context(),
+			r.URL.Query().Get("field"),
+			r.URL.Query().Get("prefix"),
+			limit,
+		)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if values == nil {
+			values = []string{}
+		}
+		writeJSON(w, http.StatusOK, values)
+	}
+}
+
+func handleRagStatus(service *rag.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, service.Status(r.Context()))
+	}
+}
+
+func handleRagSearch(service *rag.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if q == "" {
+			writeError(w, http.StatusBadRequest, "q parameter is required")
+			return
+		}
+		limit := queryInt(r, "limit", 10)
+		if limit > 50 {
+			limit = 50
+		}
+		results, err := service.Search(r.Context(), q, limit)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if results == nil {
+			results = []rag.Result{}
+		}
+		writeJSON(w, http.StatusOK, results)
+	}
+}
+
+func handleRagAsk(service *rag.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req rag.AskRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if req.Question == "" {
+			writeError(w, http.StatusBadRequest, "question is required")
+			return
+		}
+		if req.Limit > 50 {
+			req.Limit = 50
+		}
+		result, err := service.Ask(r.Context(), req)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	}
 }
 

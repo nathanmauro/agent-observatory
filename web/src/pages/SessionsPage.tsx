@@ -116,7 +116,7 @@ function SessionDetailView(props: { sessionId: string }) {
 
 function EventRow(props: { event: SessionEvent }) {
   const e = () => props.event;
-  if (isEncryptedThinking(e())) return null;
+  if (isHiddenThinking(e())) return null;
 
   return (
     <div class={`event-row event-${e().kind} role-${e().role ?? "system"}`}>
@@ -167,8 +167,13 @@ function EventRow(props: { event: SessionEvent }) {
   );
 }
 
-function isEncryptedThinking(event: SessionEvent): boolean {
-  return event.kind === "thinking" && event.content?.trim() === "[encrypted reasoning]";
+function isHiddenThinking(event: SessionEvent): boolean {
+  return (
+    event.kind === "thinking" &&
+    (event.content == null ||
+      event.content.trim() === "" ||
+      event.content.trim() === "[encrypted reasoning]")
+  );
 }
 
 function payloadLength(value?: string): number {

@@ -73,6 +73,42 @@ export interface SearchResult {
   timestamp?: string;
 }
 
+export interface SearchField {
+  name: string;
+  type: string;
+  searchable: boolean;
+  aggregatable: boolean;
+}
+
+export interface RagProbe {
+  reachable: boolean;
+  message?: string;
+}
+
+export interface RagStatus {
+  index_name: string;
+  es_url: string;
+  ollama_url: string;
+  elasticsearch: RagProbe;
+  ollama: RagProbe;
+}
+
+export interface RagResult {
+  score: number;
+  corpus?: string;
+  source_path: string;
+  session_id?: string;
+  timestamp?: string;
+  title?: string;
+  snippet: string;
+}
+
+export interface RagAskResult {
+  answer: string;
+  citations: RagResult[];
+  model: string;
+}
+
 export interface Stats {
   total_sessions: number;
   total_events: number;
@@ -92,8 +128,8 @@ export interface SessionDetail {
   next_cursor?: string;
 }
 
-async function fetchJSON<T>(path: string): Promise<T> {
-  const res = await fetch(`${BASE}${path}`);
+async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, init);
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
   return res.json();
 }
@@ -118,6 +154,26 @@ export const api = {
 
   search: (q: string, params?: { type?: string; agent?: string; limit?: number }) =>
     fetchJSON<SearchResult[]>(`/api/v1/search${buildParams({ q, ...params })}`),
+
+  sessionSearch: (q: string, params?: { limit?: number }) =>
+    fetchJSON<SearchResult[]>(`/api/v1/session-search${buildParams({ q, ...params })}`),
+
+  sessionSearchFields: () => fetchJSON<SearchField[]>("/api/v1/session-search/fields"),
+
+  sessionSearchValues: (field: string, prefix?: string, limit?: number) =>
+    fetchJSON<string[]>(`/api/v1/session-search/values${buildParams({ field, prefix, limit })}`),
+
+  ragStatus: () => fetchJSON<RagStatus>("/api/v1/rag/status"),
+
+  ragSearch: (q: string, params?: { limit?: number }) =>
+    fetchJSON<RagResult[]>(`/api/v1/rag/search${buildParams({ q, ...params })}`),
+
+  ragAsk: (question: string, params?: { limit?: number; model?: string }) =>
+    fetchJSON<RagAskResult>("/api/v1/rag/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, ...params }),
+    }),
 
   memory: (params?: { agent?: string; project?: string; q?: string; limit?: number; cursor?: string }) =>
     fetchJSON<PagedResponse<MemoryDoc>>(`/api/v1/memory${buildParams(params ?? {})}`),

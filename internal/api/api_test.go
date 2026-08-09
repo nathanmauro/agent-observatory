@@ -207,6 +207,89 @@ func TestSearchRequiresQuery(t *testing.T) {
 	}
 }
 
+func TestSessionSearchEndpoint(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	resp, err := http.Get(srv.URL + "/api/v1/session-search?q=agent:claude%20AND%20Hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var results []models.SearchResult
+	if err := json.NewDecoder(resp.Body).Decode(&results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) == 0 {
+		t.Fatal("session search returned no results")
+	}
+	if results[0].AgentType != "claude" {
+		t.Fatalf("result = %+v, want claude", results[0])
+	}
+}
+
+func TestSessionSearchFieldsAndValues(t *testing.T) {
+	srv, database := testServer(t)
+	seedData(t, database)
+
+	fieldsResp, err := http.Get(srv.URL + "/api/v1/session-search/fields")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fieldsResp.Body.Close()
+	if fieldsResp.StatusCode != 200 {
+		t.Fatalf("fields status = %d, want 200", fieldsResp.StatusCode)
+	}
+	var fields []models.SearchField
+	if err := json.NewDecoder(fieldsResp.Body).Decode(&fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) == 0 {
+		t.Fatal("got no fields")
+	}
+
+	valuesResp, err := http.Get(srv.URL + "/api/v1/session-search/values?field=agent&prefix=cl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer valuesResp.Body.Close()
+	if valuesResp.StatusCode != 200 {
+		t.Fatalf("values status = %d, want 200", valuesResp.StatusCode)
+	}
+	var values []string
+	if err := json.NewDecoder(valuesResp.Body).Decode(&values); err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != 1 || values[0] != "claude" {
+		t.Fatalf("values = %#v, want [claude]", values)
+	}
+}
+
+func TestRagStatusEndpoint(t *testing.T) {
+	srv, _ := testServer(t)
+
+	resp, err := http.Get(srv.URL + "/api/v1/rag/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["index_name"] == "" {
+		t.Fatalf("body missing index_name: %#v", body)
+	}
+}
+
 func TestListMemory(t *testing.T) {
 	srv, database := testServer(t)
 	seedData(t, database)

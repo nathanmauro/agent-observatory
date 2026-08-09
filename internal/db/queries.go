@@ -153,7 +153,13 @@ func (d *DB) GetSessionEvents(ctx context.Context, sessionID string, limit int, 
 			trace_id, span_id, parent_span_id, ts_unix_nano, observed_ts_unix_nano, event_name
 		FROM session_events
 		WHERE session_id = ?
-			AND NOT (kind = ? AND content = ?)`
+			AND NOT (
+				kind = ?
+				AND (
+					content IS NULL
+					OR TRIM(content, char(9) || char(10) || char(11) || char(12) || char(13) || char(32)) IN ('', ?)
+				)
+			)`
 	args := []any{sessionID, models.EventThinking, models.EncryptedReasoningContent}
 
 	if cursor != "" {
@@ -221,7 +227,13 @@ func (d *DB) Search(ctx context.Context, query string, limit int) ([]models.Sear
 		JOIN session_events e ON f.rowid = e.rowid
 		LEFT JOIN agents a ON e.agent_id = a.id
 		WHERE events_fts MATCH ?
-			AND NOT (e.kind = ? AND e.content = ?)
+			AND NOT (
+				e.kind = ?
+				AND (
+					e.content IS NULL
+					OR TRIM(e.content, char(9) || char(10) || char(11) || char(12) || char(13) || char(32)) IN ('', ?)
+				)
+			)
 		ORDER BY f.rank
 		LIMIT ?`
 

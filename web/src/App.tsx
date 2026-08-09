@@ -1,11 +1,10 @@
 import { createSignal, onMount } from "solid-js";
-import { A, useLocation } from "@solidjs/router";
+import { A } from "@solidjs/router";
 import AgentChips from "./components/AgentChips";
 import { connectionStatus, loadAgents } from "./lib/stores";
 import { api } from "./lib/api";
 
 export default function App(props: { children?: any }) {
-  const location = useLocation();
   const [reindexing, setReindexing] = createSignal(false);
 
   onMount(() => {
@@ -29,22 +28,17 @@ export default function App(props: { children?: any }) {
     }
   };
 
-  const isActive = (path: string) => {
-    if (path === "/") return location.pathname === "/";
-    return location.pathname.startsWith(path);
-  };
-
   return (
     <div class="app">
       <header class="app-header">
         <div class="header-left">
           <A href="/" class="logo">Agent Observatory</A>
           <nav class="header-nav">
-            <A href="/" class={`nav-link ${isActive("/") ? "active" : ""}`}>Overview</A>
-            <A href="/sessions" class={`nav-link ${isActive("/sessions") ? "active" : ""}`}>Sessions</A>
-            <A href="/timeline" class={`nav-link ${isActive("/timeline") ? "active" : ""}`}>Timeline</A>
-            <A href="/memory" class={`nav-link ${isActive("/memory") ? "active" : ""}`}>Memory</A>
-            <A href="/search" class={`nav-link ${isActive("/search") ? "active" : ""}`}>Search</A>
+            <A href="/" end class="nav-link">Overview</A>
+            <A href="/sessions" class="nav-link">Sessions</A>
+            <A href="/timeline" class="nav-link">Timeline</A>
+            <A href="/memory" class="nav-link">Memory</A>
+            <A href="/search" class="nav-link">Hybrid RAG</A>
           </nav>
         </div>
         <div class="header-right">

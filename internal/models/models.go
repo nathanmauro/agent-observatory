@@ -138,6 +138,13 @@ type SearchResult struct {
 	Timestamp string  `json:"timestamp,omitempty"`
 }
 
+type SearchField struct {
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Searchable   bool   `json:"searchable"`
+	Aggregatable bool   `json:"aggregatable"`
+}
+
 type GraphNode struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
